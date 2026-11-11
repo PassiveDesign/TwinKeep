@@ -20,11 +20,23 @@ use crate::scan::is_internal;
 
 const TICK: Duration = Duration::from_millis(200);
 
-/// Called after every run with the job and how it went.
-pub type OnRun<'a> = &'a (dyn Fn(&Job, &Result<Report>) + Sync);
+/// What the runner reports as it works.
+pub enum Event<'a> {
+    /// A run of the job is starting.
+    Started(&'a Job),
+    /// A run finished, or the job's trigger could not be set up.
+    Finished(&'a Job, &'a Result<Report>),
+}
+
+pub type OnEvent<'a> = &'a (dyn Fn(Event) + Sync);
 
 /// Runs every enabled job that has a trigger until `stop` is set.
-pub fn run_all(config: &Config, state_dir: &Path, stop: &AtomicBool, on_run: OnRun) -> Result<()> {
+pub fn run_all(
+    config: &Config,
+    state_dir: &Path,
+    stop: &AtomicBool,
+    on_event: OnEvent,
+) -> Result<()> {
     let jobs: Vec<&Job> = config
         .jobs
         .iter()
@@ -36,7 +48,11 @@ pub fn run_all(config: &Config, state_dir: &Path, stop: &AtomicBool, on_run: OnR
     thread::scope(|scope| {
         for job in jobs {
             scope.spawn(move || {
-                let run = || on_run(job, &run_job(job, state_dir, RunOptions::default()));
+                let run = || {
+                    on_event(Event::Started(job));
+                    let result = run_job(job, state_dir, RunOptions::default());
+                    on_event(Event::Finished(job, &result));
+                };
                 let result = match &job.trigger {
                     Trigger::Manual => Ok(()),
                     Trigger::Interval { every_secs } => {
@@ -56,7 +72,7 @@ pub fn run_all(config: &Config, state_dir: &Path, stop: &AtomicBool, on_run: OnR
                     ),
                 };
                 if let Err(e) = result {
-                    on_run(job, &Err(e));
+                    on_event(Event::Finished(job, &Err(e)));
                 }
             });
         }

@@ -3,8 +3,8 @@
 Syncs files and folders with jobs. Each job goes from a source folder to a
 destination folder, which can be local or on a network share.
 
-This is the starting framework: the sync engine and a command line front end.
-There is no graphical app yet (see [Next steps](#next-steps)).
+There are two front ends over one sync engine: a desktop app with a window
+and tray icon, and a command line tool. They share the same jobs.
 
 ## What a job can do
 
@@ -17,7 +17,30 @@ There is no graphical app yet (see [Next steps](#next-steps)).
 | Deletions | Carried across by default; can be turned off |
 | Exclusions | Glob patterns such as `*.tmp` or `node_modules` |
 
-## Quick start
+## Desktop app
+
+`passivesync-desktop` shows every job with its last result and lets you add,
+edit, run, preview, switch off, and delete jobs. Real-time and scheduled jobs
+run in the background for as long as the app is open.
+
+- **Closing the window keeps it running** in the system tray. Click the tray
+  icon to bring the window back, or right-click it to pause syncing or quit.
+- **Preview** shows what a run would change without changing anything.
+- **Pause syncing** stops real-time and scheduled jobs until you resume.
+  Running a job by hand still works.
+- **Activity** lists runs that changed files or failed since the app started.
+- Starting the app a second time brings the first window forward, so the same
+  jobs never run twice at once.
+
+On Windows, download it as described under [Windows](#windows) and
+double-click `passivesync-desktop.exe`. It needs the WebView2 runtime, which
+is part of Windows 11 and of up-to-date Windows 10.
+
+To build it yourself: `cargo build --release -p passivesync-app`. On Linux
+that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
+`libayatana-appindicator3-dev`, `librsvg2-dev` and `libxdo-dev`.
+
+## Command line quick start
 
 Needs [Rust](https://rustup.rs) 1.80 or later.
 
@@ -42,10 +65,11 @@ passivesync run                        # keep all triggered jobs running
 
 ### Windows
 
-No install is needed. Every run of the CI workflow builds `passivesync.exe`:
-open the latest run under the repo's **Actions** tab, download
-`passivesync-windows-x64` from its **Artifacts** section, and unzip it. Then
-in PowerShell, from the folder holding the exe:
+No install is needed. Every run of the CI workflow builds both programs: open
+the latest run under the repo's **Actions** tab, download
+`passivesync-windows-x64` from its **Artifacts** section, and unzip it. It
+holds `passivesync-desktop.exe` (the app) and `passivesync.exe` (the command
+line tool). For the command line, in PowerShell from that folder:
 
 ```powershell
 # A one-way backup you run by hand, keeping old revisions
@@ -157,20 +181,26 @@ crates/core   passivesync-core: the engine, usable by any front end
   engine.rs     one full run of a job
   runner.rs     real-time watching and schedules
 crates/cli    passivesync: the command line front end
+crates/app    passivesync-desktop: the desktop app (Tauri)
+  src/main.rs   commands the window calls, background runner, tray icon
+  ui/           the window's page: plain HTML, CSS and JavaScript, no build step
+  tests/ui.js   browser test of the page against a stand-in backend
 ```
 
 ```sh
 cargo test                                  # engine and config tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
+node crates/app/tests/ui.js                 # needs: npm install --no-save playwright
 ```
 
 ## Next steps
 
 Not built yet:
 
-- A graphical app (tray icon, job editor, run history) on top of `passivesync-core`.
-- Running as a background service that starts with the computer.
+- Starting with the computer, and running as a background service.
+- An installer for the desktop app.
+- Run history that survives a restart, and progress while a run is going.
 - Restoring a file from the archive through the app.
 - Cached block checksums, so delta copies need not read the destination.
 - Verifying copies by checksum.

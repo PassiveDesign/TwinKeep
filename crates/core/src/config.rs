@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,20 @@ use crate::job::Job;
 pub struct Config {
     #[serde(default)]
     pub jobs: Vec<Job>,
+}
+
+/// The per-user config file every front end shares, so jobs added in one
+/// show up in the others.
+pub fn default_path() -> Result<PathBuf> {
+    Ok(directories::ProjectDirs::from("", "", "PassiveSync")
+        .context("cannot find a per-user config folder")?
+        .config_dir()
+        .join("config.toml"))
+}
+
+/// Where two-way jobs remember their last run: beside the config file.
+pub fn state_dir(config_path: &Path) -> PathBuf {
+    config_path.parent().unwrap_or(Path::new(".")).join("state")
 }
 
 impl Config {

@@ -48,6 +48,27 @@ impl Report {
             + self.dirs_deleted
             > 0
     }
+
+    /// One line on what the run did.
+    pub fn summary(&self) -> String {
+        let mut text = format!(
+            "{} created, {} updated, {} deleted, {} archived",
+            self.files_created, self.files_updated, self.files_deleted, self.archived
+        );
+        if self.bytes_copied > 0 {
+            text.push_str(&format!(
+                "; wrote {} of {} bytes",
+                self.bytes_written, self.bytes_copied
+            ));
+        }
+        if !self.conflicts.is_empty() {
+            text.push_str(&format!("; {} conflict(s)", self.conflicts.len()));
+        }
+        if !self.errors.is_empty() {
+            text.push_str(&format!("; {} failed", self.errors.len()));
+        }
+        text
+    }
 }
 
 pub fn execute(job: &Job, plan: &Plan, stamp: &str, report: &mut Report) {

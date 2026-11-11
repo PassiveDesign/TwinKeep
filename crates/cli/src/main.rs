@@ -1,12 +1,12 @@
 //! `passivesync`: manage jobs, run one now, or keep them all running.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use passivesync_core::plan::{Action, Side};
+use passivesync_core::runner::Event;
 use passivesync_core::{
     run_job, runner, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions, SyncMode, Trigger,
 };
@@ -122,13 +122,9 @@ fn real_main() -> Result<()> {
     let cli = Cli::parse();
     let config_path = match cli.config {
         Some(path) => std::path::absolute(path)?,
-        None => directories::ProjectDirs::from("", "", "PassiveSync")
-            .ok_or_else(|| anyhow!("cannot find a config folder; pass --config"))?
-            .config_dir()
-            .join("config.toml"),
+        None => passivesync_core::config::default_path()?,
     };
-    // Two-way jobs remember the last run here, beside the config file.
-    let state_dir = config_path.parent().unwrap_or(Path::new(".")).join("state");
+    let state_dir = passivesync_core::config::state_dir(&config_path);
     let mut config = Config::load(&config_path)?;
     let find = |config: &Config, name: &str| -> Result<Job> {
         config
@@ -202,7 +198,7 @@ fn real_main() -> Result<()> {
             if dry_run {
                 print_plan(&report);
             } else {
-                println!("{}", summary(&report));
+                println!("{}", report.summary());
             }
             print_problems(&report);
             if !report.errors.is_empty() {
@@ -215,10 +211,11 @@ fn real_main() -> Result<()> {
             ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
                 .context("setting the Ctrl-C handler")?;
             log::info!("running; press Ctrl-C to stop");
-            runner::run_all(&config, &state_dir, &stop, &|job, result| match result {
-                Ok(report) => {
+            runner::run_all(&config, &state_dir, &stop, &|event| match event {
+                Event::Started(_) => {}
+                Event::Finished(job, Ok(report)) => {
                     if report.changed_anything() || !report.errors.is_empty() {
-                        log::info!("[{}] {}", job.name, summary(report));
+                        log::info!("[{}] {}", job.name, report.summary());
                     } else {
                         log::debug!("[{}] nothing to do", job.name);
                     }
@@ -229,7 +226,7 @@ fn real_main() -> Result<()> {
                         log::warn!("[{}] skipped {path}: {reason}", job.name);
                     }
                 }
-                Err(e) => log::error!("[{}] {e:#}", job.name),
+                Event::Finished(job, Err(e)) => log::error!("[{}] {e:#}", job.name),
             })?;
         }
     }
@@ -286,50 +283,12 @@ fn describe_trigger(trigger: &Trigger) -> String {
     }
 }
 
-fn summary(report: &Report) -> String {
-    let mut text = format!(
-        "{} created, {} updated, {} deleted, {} archived",
-        report.files_created, report.files_updated, report.files_deleted, report.archived
-    );
-    if report.bytes_copied > 0 {
-        text.push_str(&format!(
-            "; wrote {} of {} bytes",
-            report.bytes_written, report.bytes_copied
-        ));
-    }
-    if !report.conflicts.is_empty() {
-        text.push_str(&format!("; {} conflict(s)", report.conflicts.len()));
-    }
-    if !report.errors.is_empty() {
-        text.push_str(&format!("; {} failed", report.errors.len()));
-    }
-    text
-}
-
 fn print_plan(report: &Report) {
     if report.planned.is_empty() {
         println!("Nothing to do.");
     }
-    let arrow = |to: &Side| match to {
-        Side::Destination => "source -> destination",
-        Side::Source => "destination -> source",
-    };
-    let on = |side: &Side| match side {
-        Side::Source => "source",
-        Side::Destination => "destination",
-    };
     for action in &report.planned {
-        match action {
-            Action::CreateDir { side, path } => {
-                println!("create folder  {path}  (on {})", on(side))
-            }
-            Action::Copy { to, path, conflict } => println!(
-                "copy  {path}  ({}{})",
-                arrow(to),
-                if *conflict { ", conflict" } else { "" }
-            ),
-            Action::Delete { side, path, .. } => println!("delete  {path}  (on {})", on(side)),
-        }
+        println!("{}", action.describe());
     }
 }
 

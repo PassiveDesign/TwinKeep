@@ -1,7 +1,9 @@
 //! One run of a job from start to finish.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
 
@@ -13,6 +15,17 @@ use crate::scan::scan;
 use crate::state::State;
 
 pub use crate::exec::Report;
+
+fn job_lock(name: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(name.to_lowercase())
+        .or_default()
+        .clone()
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RunOptions {
@@ -26,8 +39,13 @@ pub struct RunOptions {
 ///
 /// An `Err` means the run could not start or finish as a whole. Individual
 /// files that failed are listed in `Report::errors`.
+///
+/// Two runs of the same job never overlap within one process: the second
+/// waits for the first. So a manual run and a triggered run cannot collide.
 pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Report> {
     job.validate()?;
+    let lock = job_lock(&job.name);
+    let _running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if !job.source.is_dir() {
         bail!("source folder {} is not reachable", job.source.display());
     }

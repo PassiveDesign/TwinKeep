@@ -41,6 +41,26 @@ pub enum Action {
     },
 }
 
+impl Action {
+    /// One line saying what the action does, for previews.
+    pub fn describe(&self) -> String {
+        let on = |side: &Side| match side {
+            Side::Source => "source",
+            Side::Destination => "destination",
+        };
+        match self {
+            Action::CreateDir { side, path } => format!("create folder  {path}  (on {})", on(side)),
+            Action::Copy { to, path, conflict } => format!(
+                "copy  {path}  ({} -> {}{})",
+                on(&to.other()),
+                on(to),
+                if *conflict { ", conflict" } else { "" }
+            ),
+            Action::Delete { side, path, .. } => format!("delete  {path}  (on {})", on(side)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     /// In the order they must run: folders created, files copied, files
