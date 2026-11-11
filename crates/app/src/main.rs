@@ -9,14 +9,17 @@
 
 mod admin;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+use passivesync_core::config::Import;
 use passivesync_core::joblog::{self, Entry};
 use passivesync_core::runner::{self, Event};
+use passivesync_core::scan::{self, FolderStats};
 use passivesync_core::state::State;
 use passivesync_core::{config, engine, run_job, Config, Job, Report, RunOptions, Settings, Theme};
 use serde::Serialize;
@@ -32,6 +35,8 @@ struct App {
     state_dir: PathBuf,
     log_dir: PathBuf,
     admin_notice: Option<String>,
+    /// Asks the background measurer for a job's folder figures.
+    measure_tx: Mutex<Option<Sender<String>>>,
     inner: Mutex<Inner>,
 }
 
@@ -44,6 +49,10 @@ struct Inner {
     paused: bool,
     status: HashMap<String, Status>,
     activity: VecDeque<Entry>,
+    /// Size of each job's source folder, once measured.
+    folders: HashMap<String, Folder>,
+    /// Jobs waiting to be measured.
+    to_measure: HashSet<String>,
     /// Stop flag of the background runner now in charge, if any.
     runner_stop: Option<Arc<AtomicBool>>,
     pause_item: Option<CheckMenuItem<tauri::Wry>>,
@@ -65,12 +74,21 @@ struct Retry {
     at: String,
 }
 
+/// A job's source folder as last measured, or why it could not be.
+#[derive(Clone, Serialize)]
+struct Folder {
+    stats: Option<FolderStats>,
+    error: Option<String>,
+}
+
 #[derive(Serialize)]
 struct JobView {
     job: Job,
     running: bool,
     last: Option<Entry>,
     retry: Option<Retry>,
+    /// `None` until the folder has been measured.
+    folder: Option<Folder>,
 }
 
 /// Everything the window shows, in one call.
@@ -110,7 +128,15 @@ impl App {
     /// one before is recorded once.
     fn finished(&self, job: &str, result: &Result<Report, String>, manual: bool) {
         let (entry, notable) = Entry::from_run(job, result);
+        // The folder is measured again when a run changed it, and when the
+        // last attempt to measure it failed.
+        let changed = result
+            .as_ref()
+            .is_ok_and(|report| report.changed_anything());
         let mut inner = self.lock();
+        if changed || !inner.folders.get(job).is_some_and(|f| f.stats.is_some()) {
+            self.measure(&mut inner, job);
+        }
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = false;
         let repeat = status.last.as_ref().is_some_and(|last| entry.repeats(last));
@@ -132,6 +158,15 @@ impl App {
         });
     }
 
+    /// Queues a job's source folder to be measured in the background.
+    fn measure(&self, inner: &mut Inner, job: &str) {
+        if inner.to_measure.insert(job.to_string()) {
+            if let Some(tx) = &*self.measure_tx.lock().unwrap_or_else(|p| p.into_inner()) {
+                let _ = tx.send(job.to_string());
+            }
+        }
+    }
+
     fn save(&self, inner: &Inner) -> Result<(), String> {
         if let Some(error) = &inner.load_error {
             return Err(format!(
@@ -149,6 +184,59 @@ fn text(error: anyhow::Error) -> String {
 
 fn changed(handle: &AppHandle) {
     let _ = handle.emit("changed", ());
+}
+
+/// Starts the thread that measures job folders, one at a time, and queues
+/// every job. Walking a large folder takes a while, so the window never
+/// waits for it: the figures appear when they are ready.
+fn start_measurer(handle: &AppHandle) {
+    let app = handle.state::<Arc<App>>().inner().clone();
+    let (tx, rx) = mpsc::channel::<String>();
+    *app.measure_tx.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
+    {
+        let mut inner = app.lock();
+        let names: Vec<String> = inner.config.jobs.iter().map(|j| j.name.clone()).collect();
+        for name in names {
+            app.measure(&mut inner, &name);
+        }
+    }
+    let handle = handle.clone();
+    thread::spawn(move || {
+        for name in rx {
+            let job = {
+                let mut inner = app.lock();
+                inner.to_measure.remove(&name);
+                inner.config.jobs.iter().find(|j| j.name == name).cloned()
+            };
+            let Some(job) = job else { continue };
+            let measured = job
+                .exclude_set()
+                .and_then(|excludes| scan::measure(&job.source, &excludes));
+            let folder = match measured {
+                Ok(stats) => Folder {
+                    stats: Some(stats),
+                    error: None,
+                },
+                Err(error) => Folder {
+                    stats: None,
+                    error: Some(text(error)),
+                },
+            };
+            {
+                let mut inner = app.lock();
+                // The job may have been deleted or pointed elsewhere meanwhile.
+                if inner
+                    .config
+                    .jobs
+                    .iter()
+                    .any(|j| j.name == name && j.source == job.source)
+                {
+                    inner.folders.insert(name, folder);
+                }
+            }
+            changed(&handle);
+        }
+    });
 }
 
 /// Starts the background runner for the current jobs, replacing the one
@@ -211,6 +299,7 @@ fn snapshot(app: Shared) -> Snapshot {
                     running: status.running,
                     last: status.last,
                     retry: status.retry,
+                    folder: inner.folders.get(&job.name).cloned(),
                 }
             })
             .collect(),
@@ -271,7 +360,11 @@ fn save_job(
             if let Some(status) = inner.status.remove(&old) {
                 inner.status.insert(job.name.clone(), status);
             }
+            inner.folders.remove(&old);
         }
+        // The source or what is left out may have changed.
+        inner.folders.remove(&job.name);
+        app.measure(&mut inner, &job.name);
     }
     restart_runner(&handle);
     changed(&handle);
@@ -289,6 +382,7 @@ fn delete_job(handle: AppHandle, app: Shared, name: String) -> Result<(), String
             return Err(error);
         }
         inner.status.remove(&name);
+        inner.folders.remove(&name);
         // A later job of the same name must not inherit this one's memory.
         let _ = std::fs::remove_file(State::file(&app.state_dir, &name));
         let _ = joblog::clear(&app.log_dir, &name);
@@ -432,6 +526,39 @@ fn clear_job_log(app: Shared, name: String) -> Result<(), String> {
     joblog::clear(&app.log_dir, &name).map_err(|e| e.to_string())
 }
 
+/// Writes every job to a file the person picked.
+#[tauri::command(async)]
+fn export_jobs(app: Shared, path: PathBuf) -> Result<usize, String> {
+    let config = app.lock().config.clone();
+    config.export_jobs(&path).map_err(text)?;
+    Ok(config.jobs.len())
+}
+
+/// Adds the jobs in a file the person picked. They arrive turned off.
+#[tauri::command(async)]
+fn import_jobs(handle: AppHandle, app: Shared, path: PathBuf) -> Result<Import, String> {
+    let import = {
+        let mut inner = app.lock();
+        let before = inner.config.clone();
+        let import = inner.config.import_jobs(&path).map_err(text)?;
+        if let Err(error) = app.save(&inner) {
+            inner.config = before;
+            return Err(error);
+        }
+        for name in &import.added {
+            // Nothing left behind by an old job of the same name applies.
+            inner.status.remove(name);
+            let _ = std::fs::remove_file(State::file(&app.state_dir, name));
+            let _ = joblog::clear(&app.log_dir, name);
+            app.measure(&mut inner, name);
+        }
+        import
+    };
+    restart_runner(&handle);
+    changed(&handle);
+    Ok(import)
+}
+
 fn apply_paused(handle: &AppHandle, paused: bool) {
     let app = handle.state::<Arc<App>>();
     {
@@ -503,7 +630,19 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("passivesync-config.toml"));
     let mut inner = Inner::default();
     match Config::load(&config_path) {
-        Ok(config) => inner.config = config,
+        Ok(config) => {
+            // Show how each job last went, from its log, until it runs again.
+            let log_dir = joblog::log_dir(&config_path);
+            for job in &config.jobs {
+                if let Some(last) = joblog::read(&log_dir, &job.name, 1)
+                    .ok()
+                    .and_then(|mut entries| entries.pop())
+                {
+                    inner.status.entry(job.name.clone()).or_default().last = Some(last);
+                }
+            }
+            inner.config = config;
+        }
         Err(error) => inner.load_error = Some(text(error)),
     }
     engine::configure(&inner.config.settings);
@@ -526,6 +665,7 @@ fn main() {
     let theme = inner.config.settings.theme;
     let app = Arc::new(App {
         admin_notice,
+        measure_tx: Mutex::new(None),
         state_dir: config::state_dir(&config_path),
         log_dir: joblog::log_dir(&config_path),
         config_path,
@@ -551,7 +691,9 @@ fn main() {
             job_log,
             clear_job_log,
             save_settings,
-            restart_as_admin
+            restart_as_admin,
+            export_jobs,
+            import_jobs
         ])
         .setup(move |app| {
             let handle = app.handle();
@@ -565,6 +707,7 @@ fn main() {
             app.manage(HasTray(has_tray));
             apply_theme(handle, theme);
             restart_runner(handle);
+            start_measurer(handle);
             Ok(())
         })
         .on_window_event(|window, event| {

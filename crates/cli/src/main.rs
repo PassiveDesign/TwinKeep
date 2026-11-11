@@ -25,7 +25,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Add, list, show, or remove jobs.
+    /// Add, list, show, remove, export or import jobs.
     #[command(subcommand)]
     Job(JobCommand),
     /// Run one job now.
@@ -58,6 +58,10 @@ enum JobCommand {
     Add(AddJob),
     /// List jobs.
     List,
+    /// Write every job to a file, to back them up or move them.
+    Export { file: PathBuf },
+    /// Add the jobs from an exported file. They arrive turned off.
+    Import { file: PathBuf },
     /// Show one job's settings.
     Show { name: String },
     /// Remove a job. Synced files are left alone.
@@ -185,6 +189,29 @@ fn real_main() -> Result<()> {
                     } else {
                         ""
                     },
+                );
+            }
+        }
+        Command::Job(JobCommand::Export { file }) => {
+            config.export_jobs(&file)?;
+            println!("{} job(s) written to {}", config.jobs.len(), file.display());
+        }
+        Command::Job(JobCommand::Import { file }) => {
+            let import = config.import_jobs(&file)?;
+            config.save(&config_path)?;
+            for name in &import.added {
+                println!("Added \"{name}\", turned off");
+            }
+            for (old, new) in &import.renamed {
+                println!("\"{old}\" was taken, so that one was added as \"{new}\"");
+            }
+            if import.unchanged > 0 {
+                println!("{} already here, left alone", import.unchanged);
+            }
+            if !import.added.is_empty() {
+                println!(
+                    "Check the folders, then turn a job on by setting enabled = true in {}",
+                    config_path.display()
                 );
             }
         }

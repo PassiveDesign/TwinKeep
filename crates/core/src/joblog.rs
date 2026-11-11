@@ -31,12 +31,22 @@ pub struct Entry {
     /// One line per file that failed, was skipped, or was in conflict.
     #[serde(default)]
     pub details: Vec<String>,
+    /// Files and folders created, updated or deleted.
+    #[serde(default)]
+    pub changes: u64,
+    /// Files that failed, or 1 when the run could not start at all.
+    #[serde(default)]
+    pub errors: u64,
 }
 
 impl Entry {
     /// Describes a finished run. The flag says whether the run is worth
     /// logging on its own account: it changed something or had a problem.
     pub fn from_run(job: &str, result: &Result<Report, String>) -> (Entry, bool) {
+        let (changes, errors) = match result {
+            Ok(report) => (report.changes() as u64, report.errors.len() as u64),
+            Err(_) => (0, 1),
+        };
         let (ok, text, mut details, notable) = match result {
             Ok(report) => {
                 let mut details: Vec<String> = Vec::new();
@@ -72,6 +82,8 @@ impl Entry {
             ok,
             text,
             details,
+            changes,
+            errors,
         };
         (entry, notable)
     }
@@ -162,6 +174,8 @@ mod tests {
             ok,
             text: format!("run {n}"),
             details: vec!["Failed: a.txt: locked".into()],
+            changes: n as u64,
+            errors: 1,
         }
     }
 
@@ -213,11 +227,18 @@ mod tests {
         };
         let (entry, notable) = Entry::from_run("Docs", &Ok(report));
         assert!(notable && !entry.ok);
+        assert_eq!((entry.changes, entry.errors), (0, 200));
         assert_eq!(entry.details.len(), MAX_DETAILS + 1);
         assert_eq!(entry.details.last().unwrap(), "…and 150 more");
 
         let (quiet, notable) = Entry::from_run("Docs", &Ok(Report::default()));
         assert!(!notable && quiet.ok);
         assert_eq!(quiet.text, "Up to date");
+
+        let (failed, _) = Entry::from_run("Docs", &Err("no such folder".into()));
+        assert_eq!((failed.changes, failed.errors), (0, 1));
+        let old: Entry =
+            serde_json::from_str(r#"{"at":"x","job":"Docs","ok":true,"text":"t"}"#).unwrap();
+        assert_eq!((old.changes, old.errors), (0, 0));
     }
 }

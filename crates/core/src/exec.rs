@@ -54,13 +54,17 @@ pub struct Transfer {
 }
 
 impl Report {
-    pub fn changed_anything(&self) -> bool {
+    /// How many files and folders were created, updated or deleted.
+    pub fn changes(&self) -> usize {
         self.dirs_created
             + self.files_created
             + self.files_updated
             + self.files_deleted
             + self.dirs_deleted
-            > 0
+    }
+
+    pub fn changed_anything(&self) -> bool {
+        self.changes() > 0
     }
 
     /// One line on what the run did.

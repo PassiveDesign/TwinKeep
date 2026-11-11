@@ -179,3 +179,44 @@ fn bad_settings_are_rejected() {
         assert!(parse(&format!("[settings]\n{bad}\n")).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn jobs_can_be_exported_and_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("jobs.toml");
+    let mut original = parse(&format!(
+        "[settings]\ntheme = \"dark\"\n{}",
+        job("copy = \"delta\"")
+    ))
+    .unwrap();
+    original.export_jobs(&file).unwrap();
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("theme"));
+
+    // Onto an empty config: the job arrives, turned off.
+    let mut fresh = Config::default();
+    let import = fresh.import_jobs(&file).unwrap();
+    assert_eq!(import.added, ["docs"]);
+    assert_eq!(fresh.settings, Settings::default());
+    assert_eq!(fresh.jobs[0].copy, CopyMode::Delta);
+    assert!(!fresh.jobs[0].enabled);
+
+    // Again: it is already there, so nothing is added.
+    let import = fresh.import_jobs(&file).unwrap();
+    assert!(import.added.is_empty());
+    assert_eq!(import.unchanged, 1);
+    assert_eq!(fresh.jobs.len(), 1);
+
+    // A different job of the same name comes in under a new name.
+    original.jobs[0].copy = CopyMode::WholeFile;
+    original.export_jobs(&file).unwrap();
+    let import = fresh.import_jobs(&file).unwrap();
+    assert_eq!(import.renamed, [("docs".to_string(), "docs 2".to_string())]);
+    assert_eq!(fresh.jobs.len(), 2);
+
+    // A file that is not valid adds nothing.
+    std::fs::write(&file, job("mode = \"sideways\"")).unwrap();
+    assert!(fresh.import_jobs(&file).is_err());
+    std::fs::write(&file, "hello").unwrap();
+    assert!(fresh.import_jobs(&file).is_err());
+    assert_eq!(fresh.jobs.len(), 2);
+}

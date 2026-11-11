@@ -9,17 +9,27 @@ const path = require('path');
 const ui = path.join(__dirname, '..', 'ui');
 const out = process.env.SHOTS;
 const mock = () => {
+  // Local time a while back, in the form the app writes it.
+  const back = (mins) => { const d = new Date(Date.now() - mins * 60000), p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
   const jobs = [
     { job: { name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way',
         trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true,
         archive: { enabled: true, retention_days: 90 }, exclude: ['*.tmp'], verify: true },
-      running: false, retry: null, last: { at: '2026-11-11 16:02:10', job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived; wrote 12 of 12 bytes', details: [] } },
+      running: false, retry: null, folder: { stats: { bytes: 5 * 1024 ** 3 + 300 * 1024 ** 2, files: 18204, folders: 1312, unreadable: 0 }, error: null },
+      last: { at: back(5), job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived; wrote 12 of 12 bytes', details: [], changes: 2, errors: 0 } },
     { job: { name: 'Projects', source: 'C:\\Projects', destination: 'D:\\Mirror\\Projects', enabled: true, mode: 'two-way',
         trigger: { type: 'cron', expression: '0 30 2 * * *' }, copy: 'whole-file', propagate_deletes: true, archive: { enabled: false }, verify: false },
-      running: true, retry: null, last: null },
+      running: true, retry: null, last: null, folder: null },
     { job: { name: 'Photos', source: 'C:\\Photos', destination: 'E:\\Photos', enabled: false, mode: 'one-way',
         trigger: { type: 'interval', every_secs: 300 }, copy: 'whole-file', propagate_deletes: false, archive: { enabled: false }, verify: false },
-      running: false, retry: { failures: 3, at: '15:02:00' }, last: { at: '2026-11-11 15:00:00', job: 'Photos', ok: false, text: 'the source is empty, so the backup would delete everything in the destination. Check the source is connected, or run with force to go ahead', details: [] } },
+      running: false, retry: null, folder: { stats: null, error: 'reading C:\\Photos: not found' },
+      last: { at: back(60 * 26), job: 'Photos', ok: false, text: 'the source is empty, so the backup would delete everything in the destination. Check the source is connected, or run with force to go ahead', details: [], changes: 0, errors: 1 } },
+    { job: { name: 'Music', source: 'C:\\Music', destination: 'E:\\Music', enabled: true, mode: 'one-way',
+        trigger: { type: 'realtime', debounce_ms: 2000 }, copy: 'whole-file', propagate_deletes: true, archive: { enabled: false }, verify: false },
+      running: false, retry: { failures: 3, at: '15:02:00' }, folder: { stats: { bytes: 900, files: 1, folders: 0, unreadable: 2 }, error: null },
+      // an entry from before runs were counted
+      last: { at: back(180), job: 'Music', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: a.mp3: Access is denied.', 'Failed: b.mp3: Access is denied.'] } },
   ];
   const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\config.toml', load_error: null,
     settings: { theme: 'system', max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
@@ -28,6 +38,7 @@ const mock = () => {
     core: { invoke: async (cmd, args) => {
       window.calls.push([cmd, args]);
       if (cmd === 'snapshot') return JSON.parse(JSON.stringify(state));
+      if (cmd === 'job_log' && args.name !== 'Documents') return { path: `C:\\logs\\${args.name.toLowerCase()}.log`, entries: [{ at: '2026-11-11 09:00:00', job: args.name, ok: true, text: `only run of ${args.name}`, details: [] }] };
       if (cmd === 'job_log') return { path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\logs\\documents.log', entries: window.logCleared ? [] : [
         { at: '2026-11-11 16:02:10', job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived, 2 verified; wrote 12 of 12 bytes', details: [] },
         { at: '2026-11-11 15:40:00', job: 'Documents', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: budget.xlsx: The process cannot access the file because it is being used by another process.', 'Failed: notes.txt: checksum mismatch: the copy does not match the source'] },
@@ -35,11 +46,19 @@ const mock = () => {
       ] };
       if (cmd === 'clear_job_log') { window.logCleared = true; return; }
       if (cmd === 'preview') return ['copy  a.txt  (source -> destination)', 'delete  old.txt  (on destination)'];
-      if (cmd === 'plugin:dialog|open') return 'C:\\Picked\\Folder';
+      if (cmd === 'plugin:dialog|open') return args.options.directory ? 'C:\\Picked\\Folder' : 'C:\\Picked\\jobs.toml';
+      if (cmd === 'plugin:dialog|save') return 'C:\\Saved\\jobs.toml';
+      if (cmd === 'export_jobs') return state.jobs.length;
+      if (cmd === 'import_jobs') {
+        if (window.importFails) throw 'C:\\Picked\\jobs.toml is not a PassiveSync jobs file';
+        state.jobs.push({ job: { ...state.jobs[0].job, name: 'Documents 2', enabled: false }, running: false, last: null, retry: null, folder: null });
+        setTimeout(onChanged, 0);
+        return { added: ['Documents 2'], renamed: [['Documents', 'Documents 2']], unchanged: 1 };
+      }
       if (cmd === 'save_job') {
         if (args.job.name === 'bad/name') throw 'job name "bad/name" must be letters, digits, spaces, \'-\' or \'_\'';
         const i = state.jobs.findIndex(j => j.job.name === args.original);
-        const view = { job: args.job, running: false, last: null };
+        const view = { job: args.job, running: false, last: null, retry: null, folder: null };
         if (i >= 0) state.jobs[i] = view; else state.jobs.push(view);
       }
       if (cmd === 'delete_job') state.jobs = state.jobs.filter(j => j.job.name !== args.name);
@@ -66,29 +85,88 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForSelector('.job');
     await shot(page, `jobs-${scheme}`);
     if (scheme === 'dark') { assert(errors.length === 0, 'dark: no errors ' + errors); await page.close(); continue; }
-    assert(await page.locator('.job').count() === 3, 'three jobs drawn');
-    assert((await page.locator('.job').nth(1).innerText()).includes('Daily at 02:30'), 'daily cron described');
-    assert(await page.locator('.job').nth(1).locator('button', { hasText: 'Run now' }).isDisabled(), 'running job cannot be run again');
-    assert(await page.locator('button', { hasText: 'Run anyway' }).count() === 1, 'blocked job offers override');
-    assert((await page.locator('.job').nth(2).innerText()).includes('Failed 3 times in a row. Waiting before the next try, at 15:02:00.'), 'back-off is shown');
-    assert((await page.locator('.job').first().innerText()).includes('Checksum verified'), 'verify shown on the card');
+    assert(await page.locator('.job').count() === 4, 'four jobs drawn');
+    const card = (n) => page.locator('.job').nth(n);
+    assert((await card(1).innerText()).includes('Daily at 02:30'), 'daily cron described');
+    assert(await card(1).locator('button', { hasText: 'Run now' }).isDisabled(), 'running job cannot be run again');
+    assert((await card(0).innerText()).includes('Checksum verified'), 'verify shown on the card');
 
-    // the job's log
-    await page.locator('.job').first().locator('button', { hasText: /^Log$/ }).click();
     await page.waitForSelector('#log-list li');
-    await shot(page, `log`);
+    assert(await page.innerText('#log-title') === 'Log of "Documents"' && await card(0).getAttribute('aria-current') === 'true', 'first job is selected to start with');
+    // the written status under each title
+    const status = (n) => card(n).locator('h3 + .status').innerText();
+    assert(await status(0) === 'Up to date. Watching for changes.', 'status: up to date: ' + await status(0));
+    assert(await status(1) === 'Running now…', 'status: running');
+    assert((await status(2)).startsWith('Turned off'), 'status: off');
+    assert((await status(3)).includes('Failed 3 times in a row. Waiting before the next try, at 15:02:00.'), 'status: back-off is shown');
+    await card(2).locator('.switch input').check();
+    await page.waitForFunction(() => document.querySelectorAll('.job')[2].innerText.includes('Needs attention: the source is empty'));
+    assert(await page.locator('button', { hasText: 'Run anyway' }).count() === 1, 'blocked job offers override');
+    assert(await page.innerText('#log-title') === 'Log of "Photos"', 'using a job selects it');
+
+    // last run and folder sections
+    const facts = async (n, which) => (await card(n).locator(`.fact.${which} li`).allInnerTexts()).join(' | ');
+    assert(await facts(0, 'last-run') === '5 minutes ago | 2 changes | 0 errors', 'last run: ' + await facts(0, 'last-run'));
+    assert(await facts(1, 'last-run') === 'Not run yet', 'last run: none yet');
+    assert(await facts(2, 'last-run') === '1 day ago | 0 changes | 1 error', 'last run failed: ' + await facts(2, 'last-run'));
+    assert(await facts(3, 'last-run') === '3 hours ago | 0 changes | 2 errors', 'last run from an old log entry: ' + await facts(3, 'last-run'));
+    assert(await facts(0, 'folder') === '5.3 GB | 18,204 files | 1,312 folders', 'folder: ' + await facts(0, 'folder'));
+    assert(await facts(1, 'folder') === 'Measuring…', 'folder: being measured');
+    assert(await facts(2, 'folder') === 'Cannot be read', 'folder: unreadable');
+    assert(await facts(3, 'folder') === '900 bytes | 1 file | 0 folders | 2 not readable', 'folder: small, partly unreadable: ' + await facts(3, 'folder'));
+    const gaps = await page.evaluate(() => { const c = [...document.querySelectorAll('.job')].map(e => e.getBoundingClientRect()); return c[1].top - c[0].bottom; });
+    assert(gaps <= 8, 'jobs sit close together: ' + gaps + 'px');
+
+    // the log panel at the bottom follows the selected job
+    await card(0).locator('h3').click();
+    await page.waitForFunction(() => document.querySelectorAll('#log-list > li').length === 3);
+    const panel = await page.evaluate(() => { const r = document.getElementById('log').getBoundingClientRect(), j = document.getElementById('jobs').getBoundingClientRect(); return { below: r.top >= j.bottom, inView: r.bottom <= innerHeight + 1, pageScrolls: document.documentElement.scrollHeight > innerHeight }; });
+    assert(panel.below && panel.inView && !panel.pageScrolls, 'log panel is under the job list and stays in view: ' + JSON.stringify(panel));
     assert(await page.locator('#log-list > li').count() === 3, 'log lists every run');
     assert((await page.innerText('#log-note')).includes('3 runs logged, 2 with errors'), 'log counts errors');
     await page.check('#log-errors');
     assert(await page.locator('#log-list > li').count() === 2, 'errors-only filter');
     assert((await page.innerText('#log-list')).includes('checksum mismatch'), 'per-file errors are listed');
+    await page.uncheck('#log-errors');
+    await card(3).locator('h3').click();
+    await page.waitForFunction(() => document.getElementById('log-list').innerText.includes('only run of Music'));
+    assert(await page.innerText('#log-title') === 'Log of "Music"' && await page.locator('#log-list > li').count() === 1 && await card(3).getAttribute('aria-current') === 'true' && await card(0).getAttribute('aria-current') === 'false', 'selecting a job shows only its log');
+    assert((await page.innerText('#log-path')).includes('music.log'), 'log path follows the job');
+    await card(0).focus(); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelectorAll('#log-list > li').length === 3);
+    assert(await page.innerText('#log-title') === 'Log of "Documents"', 'a job can be selected from the keyboard');
+    await shot(page, `log`);
     await page.click('#log-clear');
     await page.waitForFunction(() => document.querySelectorAll('#log-list li').length === 0);
     assert((await page.innerText('#log-note')).includes('Nothing logged yet'), 'log can be cleared');
-    await page.click('#log [data-close]');
+    assert(await page.locator('dialog#log').count() === 0 && await page.locator('.job button', { hasText: /^Log$/ }).count() === 0, 'the log is no longer a pop-up');
+
+    // export and import
+    await page.click('#export-jobs');
+    await page.waitForSelector('#banner-info:not([hidden])');
+    assert(await page.innerText('#banner-info') === '4 jobs saved to C:\\Saved\\jobs.toml' && await page.evaluate(() => window.calls.some(c => c[0] === 'export_jobs' && c[1].path === 'C:\\Saved\\jobs.toml')), 'export asks where, then saves there');
+    await page.click('#import-jobs');
+    await page.waitForFunction(() => document.querySelectorAll('.job').length === 5);
+    const told = await page.innerText('#banner-info');
+    assert(told.includes('1 job added, turned off') && told.includes('so the new one is "Documents 2"') && told.includes('1 job was already here'), 'import says what it did: ' + told);
+    assert(await page.innerText('#log-title') === 'Log of "Documents 2"' && (await status(4)).startsWith('Turned off'), 'imported job is selected and off');
+    await shot(page, `imported`);
+    await page.evaluate(() => { window.importFails = true; });
+    await page.click('#import-jobs');
+    await page.waitForSelector('#banner-error:not([hidden])');
+    assert((await page.innerText('#banner-error')).includes('Could not import: C:\\Picked\\jobs.toml is not a PassiveSync jobs file'), 'a bad import file is explained');
+    await page.click('#banner-error'); await page.click('#banner-info');
+    await card(4).locator('button', { hasText: 'Delete' }).click();
+    await page.click('#confirm-ok');
+    await page.waitForFunction(() => document.querySelectorAll('.job').length === 4);
+    assert(await page.innerText('#log-title') === 'Log of "Music"', 'deleting the selected job selects a neighbour');
+    await card(3).locator('button', { hasText: 'Delete' }).click();
+    await page.click('#confirm-ok');
+    await page.waitForFunction(() => document.querySelectorAll('.job').length === 3);
 
     // edit round trip keeps every setting
     await page.locator('.job').first().locator('button', { hasText: 'Edit' }).click();
+    await page.waitForSelector('#editor[open]');
     await shot(page, `editor`);
     await page.click('#editor-save');
     await page.waitForFunction(() => !document.getElementById('editor').open);
