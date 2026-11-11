@@ -1,0 +1,84 @@
+//! What a two-way job saw on each side at the end of its last run. Comparing
+//! each side with this tells a new file from a deleted one, and tells which
+//! side changed.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::scan::{Entry, Tree};
+
+/// Slack allowed between the two sides' modification times, since network
+/// shares and FAT volumes store times more coarsely.
+pub const CROSS_SIDE_TOLERANCE_MS: i64 = 2000;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Synced {
+    pub source: Entry,
+    pub destination: Entry,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub entries: BTreeMap<String, Synced>,
+}
+
+impl State {
+    pub fn file(state_dir: &Path, job_name: &str) -> PathBuf {
+        state_dir.join(format!("{}.json", job_name.to_lowercase()))
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("parsing state file {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("reading state file {}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_vec(self)?)?;
+        fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
+    }
+
+    /// The state after a run. A path is recorded when both sides now match.
+    /// A path gone from both sides is dropped. Anything else (an action that
+    /// failed, a file that changed mid-run) keeps its old record so the next
+    /// run still sees the difference correctly.
+    pub fn next(&self, source: &Tree, destination: &Tree) -> State {
+        let mut entries = BTreeMap::new();
+        let paths = source.keys().chain(destination.keys());
+        for path in paths.chain(self.entries.keys()) {
+            if entries.contains_key(path) {
+                continue;
+            }
+            match (source.get(path), destination.get(path)) {
+                (Some(s), Some(d)) if s.matches(d, CROSS_SIDE_TOLERANCE_MS) => {
+                    entries.insert(
+                        path.clone(),
+                        Synced {
+                            source: *s,
+                            destination: *d,
+                        },
+                    );
+                }
+                (None, None) => {}
+                _ => {
+                    if let Some(old) = self.entries.get(path) {
+                        entries.insert(path.clone(), *old);
+                    }
+                }
+            }
+        }
+        State { entries }
+    }
+}

@@ -1,0 +1,27 @@
+//! PassiveSync core: the sync engine behind every front end.
+//!
+//! The flow for one run of a job is `scan` both folders, `plan` the actions
+//! needed, then `exec` them. `engine::run_job` ties those together, and
+//! `runner` keeps jobs running in real time or on a schedule.
+
+pub mod archive;
+pub mod config;
+pub mod engine;
+pub mod exec;
+pub mod job;
+pub mod plan;
+pub mod runner;
+pub mod scan;
+pub mod state;
+
+pub use config::Config;
+pub use engine::{run_job, Report, RunOptions};
+pub use job::{ArchivePolicy, CopyMode, Job, SyncMode, Trigger};
+
+/// Folder PassiveSync keeps inside a synced root for its own files
+/// (archived revisions). It is never synced.
+pub const INTERNAL_DIR: &str = ".passivesync";
+
+/// Suffix of the temporary file a whole-file copy writes before renaming it
+/// into place. Files with this suffix are never synced.
+pub const TEMP_SUFFIX: &str = ".pstmp";

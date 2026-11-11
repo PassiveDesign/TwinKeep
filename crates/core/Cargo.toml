@@ -1,0 +1,26 @@
+[package]
+name = "passivesync-core"
+description = "Sync engine for PassiveSync: jobs, planning, copying, archiving, triggers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.104"
+chrono = "0.4.45"
+cron = "0.17.0"
+filetime = "0.2.29"
+globset = "0.4.19"
+log = "0.4.35"
+notify = "8.2.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.0.7"
+walkdir = "2.5.0"
+
+[dev-dependencies]
+filetime = "0.2.29"
+tempfile = "3.27.0"
+toml = "1.0.7"
+walkdir = "2.5.0"
