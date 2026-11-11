@@ -40,8 +40,32 @@ passivesync sync documents             # run once now
 passivesync run                        # keep all triggered jobs running
 ```
 
-On Windows the destination can be a mapped drive (`Z:\backups`) or a UNC path
-(`\\nas\backups\documents`).
+### Windows
+
+No install is needed. Every run of the CI workflow builds `passivesync.exe`:
+open the latest run under the repo's **Actions** tab, download
+`passivesync-windows-x64` from its **Artifacts** section, and unzip it. Then
+in PowerShell, from the folder holding the exe:
+
+```powershell
+# A one-way backup you run by hand, keeping old revisions
+.\passivesync.exe job add documents `
+    --source "$HOME\Documents" --destination "D:\Backups\Documents" --archive
+
+.\passivesync.exe sync documents --dry-run   # show what would happen
+.\passivesync.exe sync documents             # run once now
+
+# A real-time two-way sync to a network share
+.\passivesync.exe job add projects `
+    --source "C:\Projects" --destination "\\nas\share\Projects" `
+    --mode two-way --realtime --rescan 300
+
+.\passivesync.exe run                        # keep triggered jobs running; Ctrl-C stops
+```
+
+The destination can be a local folder, a mapped drive (`Z:\backups`) or a UNC
+path (`\\nas\backups\documents`). The destination folder itself is created if
+missing, but the folder above it must already exist.
 
 ## Config file
 
