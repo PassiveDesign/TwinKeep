@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use passivesync_core::{Config, CopyMode, SyncMode, Trigger};
+use passivesync_core::{Config, CopyMode, Settings, SyncMode, Theme, Trigger};
 
 fn abs(rel: &str) -> String {
     // Absolute on every platform, and safe inside a TOML basic string.
@@ -126,4 +126,56 @@ fn bad_jobs_are_rejected() {
         parse(&job("colour = \"blue\"")).is_err(),
         "unknown keys are typos"
     );
+}
+
+#[test]
+fn settings_default_when_absent_and_stay_out_of_the_file() {
+    let config = parse(&job("")).unwrap();
+    assert_eq!(config.settings, Settings::default());
+    assert_eq!(config.settings.max_parallel_jobs, 2);
+    assert_eq!(config.settings.theme, Theme::System);
+    assert!(!toml::to_string_pretty(&config)
+        .unwrap()
+        .contains("settings"));
+}
+
+#[test]
+fn settings_parse_and_survive_a_save() {
+    let text = format!(
+        "[settings]\ntheme = \"dark\"\nmax_parallel_jobs = 4\nlow_priority = true\n\
+         wake_for_schedules = true\nrun_as_admin = true\n\n{}",
+        job("")
+    );
+    let config = parse(&text).unwrap();
+    assert_eq!(
+        config.settings,
+        Settings {
+            theme: Theme::Dark,
+            max_parallel_jobs: 4,
+            low_priority: true,
+            wake_for_schedules: true,
+            run_as_admin: true,
+        }
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    config.save(&path).unwrap();
+    assert_eq!(Config::load(&path).unwrap(), config);
+
+    // A partial table keeps the defaults for the rest.
+    let partial = parse(&format!("[settings]\nlow_priority = true\n\n{}", job(""))).unwrap();
+    assert!(partial.settings.low_priority);
+    assert_eq!(partial.settings.max_parallel_jobs, 2);
+}
+
+#[test]
+fn bad_settings_are_rejected() {
+    for bad in [
+        "max_parallel_jobs = 0",
+        "max_parallel_jobs = 99",
+        "theme = \"pink\"",
+        "colour = 1",
+    ] {
+        assert!(parse(&format!("[settings]\n{bad}\n")).is_err(), "{bad}");
+    }
 }

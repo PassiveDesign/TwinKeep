@@ -20,7 +20,17 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
-let snapshot = { jobs: [], activity: [], paused: false, config_path: "", load_error: null };
+let snapshot = {
+  jobs: [],
+  activity: [],
+  paused: false,
+  config_path: "",
+  load_error: null,
+  settings: null,
+  platform: "",
+  elevated: false,
+  admin_notice: null,
+};
 
 async function refresh() {
   snapshot = await invoke("snapshot");
@@ -87,6 +97,10 @@ function render() {
         `Fix or remove ${snapshot.config_path}, then restart. (${snapshot.load_error})`,
     );
   }
+
+  $("banner-admin").textContent = snapshot.admin_notice ?? "";
+  $("banner-admin").hidden = !snapshot.admin_notice;
+  renderPrefs();
 
   $("jobs").replaceChildren(...snapshot.jobs.map(jobCard));
   $("no-jobs").hidden = snapshot.jobs.length > 0;
@@ -244,6 +258,73 @@ function jobCard({ job, running, last, retry }) {
       ),
   );
 }
+
+// ------------------------------------------------------------ preferences
+
+function renderPrefs() {
+  const settings = snapshot.settings;
+  if (!settings) return;
+  // "system" leaves the attribute off, so the page follows the system.
+  if (settings.theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = settings.theme;
+
+  const windows = snapshot.platform === "windows";
+  $("p-theme").value = settings.theme;
+  // Leave the number alone while it is being typed.
+  if (document.activeElement !== $("p-parallel")) $("p-parallel").value = settings.max_parallel_jobs;
+  $("p-low").checked = settings.low_priority;
+  $("p-wake").checked = settings.wake_for_schedules;
+  $("p-admin").checked = settings.run_as_admin;
+  for (const id of ["p-wake", "p-admin"]) {
+    $(id).disabled = !windows;
+    $(id).closest(".pref").classList.toggle("off", !windows);
+    $(`${id}-unsupported`).hidden = windows;
+  }
+  $("p-admin-state").hidden = !windows;
+  $("p-admin-state").textContent = snapshot.elevated
+    ? settings.run_as_admin
+      ? "PassiveSync is running as administrator."
+      : "PassiveSync is running as administrator now. It will start normally next time."
+    : settings.run_as_admin
+      ? "PassiveSync is not running as administrator yet."
+      : "";
+  $("p-admin-restart").hidden = !(windows && settings.run_as_admin && !snapshot.elevated);
+}
+
+async function savePrefs() {
+  const error = $("prefs-error");
+  error.hidden = true;
+  const parallel = Number($("p-parallel").value);
+  if (!Number.isInteger(parallel) || parallel < 1 || parallel > 16) {
+    error.textContent = "Jobs running at the same time must be a whole number from 1 to 16.";
+    error.hidden = false;
+    return;
+  }
+  const settings = {
+    theme: $("p-theme").value,
+    max_parallel_jobs: parallel,
+    low_priority: $("p-low").checked,
+    wake_for_schedules: $("p-wake").checked,
+    run_as_admin: $("p-admin").checked,
+  };
+  try {
+    await invoke("save_settings", { settings });
+  } catch (problem) {
+    error.textContent = String(problem);
+    error.hidden = false;
+    refresh(); // put the controls back to what is actually saved
+  }
+}
+$("prefs").addEventListener("change", savePrefs);
+$("prefs").addEventListener("submit", (event) => event.preventDefault());
+$("p-admin-restart").addEventListener("click", async () => {
+  try {
+    await invoke("restart_as_admin");
+  } catch (problem) {
+    $("prefs-error").textContent = String(problem);
+    $("prefs-error").hidden = false;
+  }
+});
 
 // ---------------------------------------------------------------- dialogs
 
@@ -515,13 +596,14 @@ for (const button of document.querySelectorAll(".browse")) {
 // ------------------------------------------------------------------ wiring
 
 function showTab(name) {
-  for (const tab of ["jobs", "activity"]) {
+  for (const tab of ["jobs", "activity", "prefs"]) {
     $(`view-${tab}`).hidden = tab !== name;
     $(`tab-${tab}`).setAttribute("aria-selected", String(tab === name));
   }
 }
 $("tab-jobs").addEventListener("click", () => showTab("jobs"));
 $("tab-activity").addEventListener("click", () => showTab("activity"));
+$("tab-prefs").addEventListener("click", () => showTab("prefs"));
 $("new-job").addEventListener("click", () => openEditor(null));
 $("new-job-empty").addEventListener("click", () => openEditor(null));
 $("pause").addEventListener("click", () => act("set_paused", { paused: !snapshot.paused }));

@@ -142,6 +142,7 @@ fn real_main() -> Result<()> {
     let state_dir = passivesync_core::config::state_dir(&config_path);
     let log_dir = joblog::log_dir(&config_path);
     let mut config = Config::load(&config_path)?;
+    passivesync_core::engine::configure(&config.settings);
     let find = |config: &Config, name: &str| -> Result<Job> {
         config
             .job(name)

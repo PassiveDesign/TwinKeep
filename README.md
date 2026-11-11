@@ -18,6 +18,19 @@ and tray icon, and a command line tool. They share the same jobs.
 | Deletions | Carried across by default; can be turned off |
 | Exclusions | Glob patterns such as `*.tmp` or `node_modules` |
 
+## Preferences
+
+These apply to every job. The desktop app has a Preferences page, and they
+are the `[settings]` table of the config file.
+
+| Preference | What it does |
+| --- | --- |
+| Appearance | Light, dark, or match the system |
+| Jobs running at the same time | When more jobs than this are due, the rest wait. Default 2 |
+| Run jobs at low priority | Syncing gives way to other programs for the processor and the disk |
+| Wake the computer for scheduled jobs | Windows. Wakes the computer from sleep for daily and cron jobs |
+| Run as administrator | Windows. Starts the app with administrator rights |
+
 ## Desktop app
 
 `passivesync-desktop` shows every job with its last result and lets you add,
@@ -110,6 +123,13 @@ Pass `--config <file>` or set `PASSIVESYNC_CONFIG` to use another. The CLI
 writes it, and it can be edited by hand:
 
 ```toml
+[settings]                       # optional, these are the defaults
+theme = "system"                 # or "light", "dark"
+max_parallel_jobs = 2            # 1 to 16
+low_priority = false
+wake_for_schedules = false       # Windows only
+run_as_admin = false             # Windows only, desktop app only
+
 [[jobs]]
 name = "documents"
 source = "/home/me/Documents"
@@ -202,6 +222,30 @@ started by hand are logged, with a line for every file that failed, was
 skipped, or was in conflict. A failure that only repeats the one before is
 logged once. A log is trimmed when it passes 512 KB.
 
+**Jobs at the same time.** At most `max_parallel_jobs` runs go at once,
+counting runs started by hand. A run that is due while all places are taken
+waits, and shows as running while it does. Previews do not wait.
+
+**Low priority.** On Windows the thread doing a run enters background mode,
+which lowers its processor, disk and memory priority together and leaves the
+window responsive. On Linux the thread's niceness is raised and its disk I/O
+put in the lowest best-effort class. It is not available on macOS.
+
+**Waking the computer (Windows).** For a job on a daily time or cron
+schedule, a wake timer is set for one minute before the run, and the system
+is held awake until the run ends. Timer jobs ("every N minutes") and
+real-time jobs do not wake the computer. It needs PassiveSync left running
+(the tray is enough) and "Allow wake timers" enabled in the Windows power
+plan. It wakes from sleep, and from hibernate where the hardware allows, but
+cannot start a computer that is shut down.
+
+**Run as administrator (Windows).** With this on, the app restarts itself
+with administrator rights when it starts, which makes Windows show its
+permission prompt each time. If the prompt is declined the app carries on
+without and says so. An administrator session often cannot see drive letters
+mapped to network shares, so give such jobs `\\server\share` paths. The
+command line tool has no such setting: run it from an administrator prompt.
+
 **Safety checks.** A run refuses to start if the source or destination cannot
 be reached. It also refuses if a side that had files is now empty and deletes
 would be carried across, since that is what an unplugged drive or dropped
@@ -219,11 +263,14 @@ crates/core   passivesync-core: the engine, usable by any front end
   archive.rs    old revisions and retention
   state.rs      what a two-way job remembers between runs
   joblog.rs     the per-job log files
+  settings.rs   preferences that apply to every job
+  platform.rs   low priority, wake timers and keep-awake, per operating system
   engine.rs     one full run of a job
   runner.rs     real-time watching, schedules, and the real-time failsafes
 crates/cli    passivesync: the command line front end
 crates/app    passivesync-desktop: the desktop app (Tauri)
   src/main.rs   commands the window calls, background runner, tray icon
+  src/admin.rs  administrator rights on Windows
   ui/           the window's page: plain HTML, CSS and JavaScript, no build step
   tests/ui.js   browser test of the page against a stand-in backend
 ```

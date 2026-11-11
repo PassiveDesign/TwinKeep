@@ -12,6 +12,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-jobs" aria-selected="true" aria-controls="view-jobs">Jobs</button>
     <button role="tab" id="tab-activity" aria-selected="false" aria-controls="view-activity">Activity</button>
+    <button role="tab" id="tab-prefs" aria-selected="false" aria-controls="view-prefs">Preferences</button>
   </nav>
   <div class="bar-actions">
     <button id="pause" class="ghost" aria-pressed="false">Pause syncing</button>
@@ -20,6 +21,7 @@
 </header>
 
 <div id="banner-error" class="banner bad" role="alert" hidden></div>
+<div id="banner-admin" class="banner warn" hidden></div>
 <div id="banner-paused" class="banner warn" hidden>
   Syncing is paused. Real-time and scheduled jobs will not run until you resume. You can still run a job by hand.
 </div>
@@ -39,6 +41,47 @@
     <h2>Nothing yet</h2>
     <p>Runs that change files, and runs that fail, are listed here while the app is open.</p>
   </div>
+</main>
+
+<main id="view-prefs" role="tabpanel" aria-labelledby="tab-prefs" hidden>
+  <form id="prefs" class="prefs" novalidate>
+    <section class="pref">
+      <label for="p-theme"><b>Appearance</b></label>
+      <select id="p-theme">
+        <option value="system">Match the system</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </section>
+
+    <section class="pref">
+      <label for="p-parallel"><b>Jobs running at the same time</b></label>
+      <input type="number" id="p-parallel" min="1" max="16" class="num">
+      <small>When more jobs than this are due, the rest wait their turn. Use 1 to run jobs one after another.</small>
+    </section>
+
+    <section class="pref">
+      <label class="check"><input type="checkbox" id="p-low">
+        <span><b>Run jobs at low priority</b><small>Syncing uses the processor and disk only when other programs are not asking for them. Jobs may take longer.</small></span></label>
+    </section>
+
+    <section class="pref">
+      <label class="check"><input type="checkbox" id="p-wake">
+        <span><b>Wake the computer for scheduled jobs</b><small>Wakes the computer from sleep a minute before a job set to a daily time or custom schedule, and keeps it awake until the job ends. PassiveSync must be left running, and Windows must allow wake timers in its power settings. It cannot start a computer that is shut down.</small></span></label>
+      <small id="p-wake-unsupported" class="unsupported" hidden>Only available on Windows.</small>
+    </section>
+
+    <section class="pref">
+      <label class="check"><input type="checkbox" id="p-admin">
+        <span><b>Run as administrator</b><small>Starts PassiveSync with administrator rights so jobs can reach files a normal account is denied. Windows asks for permission each time the app starts. Drive letters mapped to network shares may not be visible to an administrator, so use \\server\share paths for those.</small></span></label>
+      <small id="p-admin-unsupported" class="unsupported" hidden>Only available on Windows.</small>
+      <p id="p-admin-state" class="muted"></p>
+      <button type="button" id="p-admin-restart" hidden>Restart as administrator now</button>
+    </section>
+
+    <p id="prefs-error" class="form-error" role="alert" hidden></p>
+    <p class="muted">Changes are saved as you make them.</p>
+  </form>
 </main>
 
 <footer class="foot">Jobs are saved in <code id="config-path"></code></footer>

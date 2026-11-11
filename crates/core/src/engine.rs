@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
@@ -11,7 +13,9 @@ use crate::archive;
 use crate::exec;
 use crate::job::{Job, SyncMode};
 use crate::plan;
+use crate::platform::LowPriority;
 use crate::scan::scan;
+use crate::settings::Settings;
 use crate::state::State;
 
 pub use crate::exec::Report;
@@ -25,6 +29,53 @@ fn job_lock(name: &str) -> Arc<Mutex<()>> {
         .entry(name.to_lowercase())
         .or_default()
         .clone()
+}
+
+static MAX_PARALLEL: AtomicUsize = AtomicUsize::new(2);
+static LOW_PRIORITY: AtomicBool = AtomicBool::new(false);
+
+/// Applies the preferences that govern how runs behave: how many may go at
+/// once, and whether they run at low priority. Call it when settings are
+/// loaded or changed. It takes effect from the next run to start.
+pub fn configure(settings: &Settings) {
+    MAX_PARALLEL.store(
+        settings.max_parallel_jobs.max(1) as usize,
+        Ordering::Relaxed,
+    );
+    LOW_PRIORITY.store(settings.low_priority, Ordering::Relaxed);
+}
+
+/// A place among the runs allowed to go at once. Waits for one if all are
+/// taken, and gives it back when dropped.
+struct Slot;
+
+fn slots() -> &'static (Mutex<usize>, Condvar) {
+    static SLOTS: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    SLOTS.get_or_init(Default::default)
+}
+
+impl Slot {
+    fn take() -> Slot {
+        let (running, freed) = slots();
+        let mut running = running.lock().unwrap_or_else(|p| p.into_inner());
+        while *running >= MAX_PARALLEL.load(Ordering::Relaxed) {
+            // The timeout is there to notice the limit being raised.
+            running = freed
+                .wait_timeout(running, Duration::from_millis(200))
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        *running += 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let (running, freed) = slots();
+        *running.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
+        freed.notify_one();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -46,6 +97,15 @@ pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Repor
     job.validate()?;
     let lock = job_lock(&job.name);
     let _running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A preview changes nothing and is quick, so it does not queue.
+    let _slot = (!options.dry_run).then(Slot::take);
+    let _low = if LOW_PRIORITY.load(Ordering::Relaxed) && !options.dry_run {
+        LowPriority::enter()
+            .inspect_err(|e| log::warn!("could not lower priority: {e}"))
+            .ok()
+    } else {
+        None
+    };
     if !job.source.is_dir() {
         bail!("source folder {} is not reachable", job.source.display());
     }
@@ -142,4 +202,70 @@ pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Repor
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::Instant;
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timed out: {what}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// One test, because the limit is shared by the whole process.
+    #[test]
+    fn runs_beyond_the_limit_wait_for_a_free_place() {
+        let settings = |max| Settings {
+            max_parallel_jobs: max,
+            ..Default::default()
+        };
+        configure(&settings(2));
+        let first = Slot::take();
+        let _second = Slot::take();
+
+        let third_running = Arc::new(AtomicBool::new(false));
+        let fourth_running = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let spawn = |flag: &Arc<AtomicBool>| {
+            let (flag, release) = (flag.clone(), release.clone());
+            thread::spawn(move || {
+                let _slot = Slot::take();
+                flag.store(true, Ordering::SeqCst);
+                while !release.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let third = spawn(&third_running);
+        thread::sleep(Duration::from_millis(400));
+        assert!(!third_running.load(Ordering::SeqCst), "ran past the limit");
+
+        // A place coming free lets the waiting run start.
+        drop(first);
+        wait_until("third run starts", || third_running.load(Ordering::SeqCst));
+
+        // So does raising the limit while a run is waiting.
+        let fourth = spawn(&fourth_running);
+        thread::sleep(Duration::from_millis(400));
+        assert!(!fourth_running.load(Ordering::SeqCst), "ran past the limit");
+        configure(&settings(3));
+        wait_until("fourth run starts", || {
+            fourth_running.load(Ordering::SeqCst)
+        });
+
+        release.store(true, Ordering::SeqCst);
+        third.join().unwrap();
+        fourth.join().unwrap();
+        configure(&Settings::default());
+    }
 }

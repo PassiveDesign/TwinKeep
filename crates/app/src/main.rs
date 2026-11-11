@@ -7,6 +7,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod admin;
+
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +18,7 @@ use std::thread;
 use passivesync_core::joblog::{self, Entry};
 use passivesync_core::runner::{self, Event};
 use passivesync_core::state::State;
-use passivesync_core::{config, run_job, Config, Job, Report, RunOptions};
+use passivesync_core::{config, engine, run_job, Config, Job, Report, RunOptions, Settings, Theme};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -29,6 +31,7 @@ struct App {
     config_path: PathBuf,
     state_dir: PathBuf,
     log_dir: PathBuf,
+    admin_notice: Option<String>,
     inner: Mutex<Inner>,
 }
 
@@ -78,6 +81,13 @@ struct Snapshot {
     paused: bool,
     config_path: String,
     load_error: Option<String>,
+    settings: Settings,
+    /// "windows", "macos" or "linux": some preferences are Windows only.
+    platform: &'static str,
+    /// Whether the app has administrator rights right now.
+    elevated: bool,
+    /// Set when the app was meant to start as administrator and could not.
+    admin_notice: Option<String>,
 }
 
 type Shared<'a> = tauri::State<'a, Arc<App>>;
@@ -208,6 +218,10 @@ fn snapshot(app: Shared) -> Snapshot {
         paused: inner.paused,
         config_path: app.config_path.display().to_string(),
         load_error: inner.load_error.clone(),
+        settings: inner.config.settings.clone(),
+        platform: std::env::consts::OS,
+        elevated: admin::is_elevated(),
+        admin_notice: app.admin_notice.clone(),
     }
 }
 
@@ -356,6 +370,45 @@ fn preview(app: Shared, name: String) -> Result<Vec<String>, String> {
         .collect())
 }
 
+fn apply_theme(handle: &AppHandle, theme: Theme) {
+    if let Some(window) = handle.get_webview_window("main") {
+        // `None` follows the operating system. This colours the title bar;
+        // the page colours itself from the same setting.
+        let _ = window.set_theme(match theme {
+            Theme::System => None,
+            Theme::Light => Some(tauri::Theme::Light),
+            Theme::Dark => Some(tauri::Theme::Dark),
+        });
+    }
+}
+
+#[tauri::command(async)]
+fn save_settings(handle: AppHandle, app: Shared, settings: Settings) -> Result<(), String> {
+    settings.validate().map_err(text)?;
+    {
+        let mut inner = app.lock();
+        let before = std::mem::replace(&mut inner.config.settings, settings.clone());
+        if let Err(error) = app.save(&inner) {
+            inner.config.settings = before;
+            return Err(error);
+        }
+    }
+    engine::configure(&settings);
+    apply_theme(&handle, settings.theme);
+    // The runner reads the wake setting when it starts.
+    restart_runner(&handle);
+    changed(&handle);
+    Ok(())
+}
+
+/// Starts the app again with administrator rights and closes this copy.
+#[tauri::command(async)]
+fn restart_as_admin(handle: AppHandle) -> Result<(), String> {
+    admin::relaunch_elevated()?;
+    handle.exit(0);
+    Ok(())
+}
+
 /// A job's log, newest first, and where it is kept.
 #[derive(Serialize)]
 struct JobLog {
@@ -453,7 +506,26 @@ fn main() {
         Ok(config) => inner.config = config,
         Err(error) => inner.load_error = Some(text(error)),
     }
+    engine::configure(&inner.config.settings);
+
+    if std::env::args().any(|arg| arg == admin::RELAUNCHED_FLAG) {
+        // Give the copy that started this one time to exit, so this one is
+        // not mistaken for a second launch and closed.
+        thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    let mut admin_notice = None;
+    if admin::SUPPORTED && inner.config.settings.run_as_admin && !admin::is_elevated() {
+        match admin::relaunch_elevated() {
+            Ok(()) => return, // The elevated copy takes over.
+            Err(error) => {
+                admin_notice = Some(format!("{error} Running without administrator rights."))
+            }
+        }
+    }
+
+    let theme = inner.config.settings.theme;
     let app = Arc::new(App {
+        admin_notice,
         state_dir: config::state_dir(&config_path),
         log_dir: joblog::log_dir(&config_path),
         config_path,
@@ -477,9 +549,11 @@ fn main() {
             preview,
             set_paused,
             job_log,
-            clear_job_log
+            clear_job_log,
+            save_settings,
+            restart_as_admin
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle();
             let has_tray = match build_tray(handle) {
                 Ok(()) => true,
@@ -489,6 +563,7 @@ fn main() {
                 }
             };
             app.manage(HasTray(has_tray));
+            apply_theme(handle, theme);
             restart_runner(handle);
             Ok(())
         })

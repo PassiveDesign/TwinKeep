@@ -1,4 +1,4 @@
-//! The config file: a TOML list of jobs.
+//! The config file: preferences and a list of jobs, in TOML.
 
 use std::collections::HashSet;
 use std::fs;
@@ -8,10 +8,13 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::job::Job;
+use crate::settings::Settings;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default, skip_serializing_if = "Settings::is_default")]
+    pub settings: Settings,
     #[serde(default)]
     pub jobs: Vec<Job>,
 }
@@ -57,6 +60,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.settings.validate()?;
         let mut seen = HashSet::new();
         for job in &self.jobs {
             job.validate()?;
