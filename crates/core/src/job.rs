@@ -1,0 +1,176 @@
+//! The job definition: what to sync, in which direction, when, and how.
+
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use anyhow::{bail, Context, Result};
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    /// Unique name. Also names the job's state file.
+    pub name: String,
+    pub source: PathBuf,
+    /// A local folder or a network share path (a mounted share or a UNC path
+    /// such as `\\nas\backups\docs`).
+    pub destination: PathBuf,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: SyncMode,
+    #[serde(default)]
+    pub trigger: Trigger,
+    #[serde(default)]
+    pub copy: CopyMode,
+    /// When a file is deleted on one side, delete it on the other. When off,
+    /// a one-way job leaves extra destination files alone and a two-way job
+    /// restores the deleted file from the other side.
+    #[serde(default = "yes")]
+    pub propagate_deletes: bool,
+    #[serde(default)]
+    pub archive: ArchivePolicy,
+    /// Glob patterns, matched against the path relative to the job root,
+    /// for files and folders to leave out (for example `*.tmp`, `node_modules`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncMode {
+    /// Backup: the destination is made to match the source.
+    #[default]
+    OneWay,
+    /// Sync: changes on either side are carried to the other.
+    TwoWay,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Trigger {
+    /// Runs only when asked.
+    #[default]
+    Manual,
+    /// Runs when the file system reports a change.
+    Realtime {
+        /// How long the folder must be quiet before the run starts.
+        #[serde(default = "default_debounce_ms")]
+        debounce_ms: u64,
+        /// Also run every this many seconds whether or not a change was
+        /// reported. Network shares often do not report changes, so two-way
+        /// jobs to a share should set this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rescan_secs: Option<u64>,
+    },
+    /// Runs at a fixed interval.
+    Interval { every_secs: u64 },
+    /// Runs on a cron schedule in local time. The expression has a leading
+    /// seconds field: `sec min hour day-of-month month day-of-week`.
+    Cron { expression: String },
+}
+
+fn default_debounce_ms() -> u64 {
+    2000
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyMode {
+    /// Replace the whole file when it changes.
+    #[default]
+    WholeFile,
+    /// Compare the changed file with the existing copy block by block and
+    /// rewrite only the blocks that differ.
+    Delta,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ArchivePolicy {
+    /// Keep the old revision of a file that is overwritten or deleted.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where revisions go. Defaults to `.passivesync/archive` inside the
+    /// folder the old revision came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// Delete archived revisions older than this many days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
+}
+
+impl Job {
+    pub fn validate(&self) -> Result<()> {
+        let ctx = || format!("job \"{}\"", self.name);
+        if self.name.is_empty()
+            || !self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        {
+            bail!(
+                "job name \"{}\" must be letters, digits, spaces, '-' or '_'",
+                self.name
+            );
+        }
+        if !self.source.is_absolute() || !self.destination.is_absolute() {
+            bail!("{}: source and destination must be absolute paths", ctx());
+        }
+        if self.source.starts_with(&self.destination) || self.destination.starts_with(&self.source)
+        {
+            bail!(
+                "{}: source and destination must not be the same folder or inside one another",
+                ctx()
+            );
+        }
+        if let Some(path) = &self.archive.path {
+            if !path.is_absolute() {
+                bail!("{}: archive path must be absolute", ctx());
+            }
+            if path.starts_with(&self.source) || path.starts_with(&self.destination) {
+                bail!(
+                    "{}: archive path must be outside the source and destination",
+                    ctx()
+                );
+            }
+        }
+        match &self.trigger {
+            Trigger::Interval { every_secs: 0 } => bail!("{}: interval must be above zero", ctx()),
+            Trigger::Realtime {
+                rescan_secs: Some(0),
+                ..
+            } => bail!("{}: rescan_secs must be above zero", ctx()),
+            Trigger::Cron { expression } => {
+                cron::Schedule::from_str(expression)
+                    .with_context(|| format!("{}: bad cron expression \"{expression}\"", ctx()))?;
+            }
+            _ => {}
+        }
+        self.exclude_set().with_context(ctx)?;
+        Ok(())
+    }
+
+    pub fn exclude_set(&self) -> Result<GlobSet> {
+        let mut builder = GlobSetBuilder::new();
+        for pattern in &self.exclude {
+            builder.add(
+                Glob::new(pattern).with_context(|| format!("bad exclude pattern \"{pattern}\""))?,
+            );
+        }
+        Ok(builder.build()?)
+    }
+
+    /// The archive folder for old revisions taken from under `root`.
+    pub fn archive_root(&self, root: &Path) -> PathBuf {
+        match &self.archive.path {
+            Some(path) => path.clone(),
+            None => root.join(crate::INTERNAL_DIR).join("archive"),
+        }
+    }
+}

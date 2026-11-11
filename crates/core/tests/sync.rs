@@ -1,0 +1,426 @@
+//! End-to-end runs of jobs against real folders.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use filetime::FileTime;
+use passivesync_core::{
+    run_job, ArchivePolicy, CopyMode, Job, Report, RunOptions, SyncMode, Trigger,
+};
+use tempfile::TempDir;
+
+struct Fixture {
+    _tmp: TempDir,
+    job: Job,
+    state: PathBuf,
+}
+
+impl Fixture {
+    fn new(mode: SyncMode) -> Self {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let job = Job {
+            name: "test".into(),
+            source: root.join("src"),
+            destination: root.join("dst"),
+            enabled: true,
+            mode,
+            trigger: Trigger::Manual,
+            copy: CopyMode::WholeFile,
+            propagate_deletes: true,
+            archive: ArchivePolicy::default(),
+            exclude: vec![],
+        };
+        fs::create_dir(&job.source).unwrap();
+        fs::create_dir(&job.destination).unwrap();
+        Fixture {
+            state: root.join("state"),
+            job,
+            _tmp: tmp,
+        }
+    }
+
+    fn src(&self, rel: &str) -> PathBuf {
+        self.job.source.join(rel)
+    }
+
+    fn dst(&self, rel: &str) -> PathBuf {
+        self.job.destination.join(rel)
+    }
+
+    fn run(&self) -> Report {
+        let report = run_job(&self.job, &self.state, RunOptions::default()).unwrap();
+        assert_eq!(report.errors, vec![], "run had failures");
+        report
+    }
+}
+
+/// Writes a file with a set modification time (seconds), so tests do not
+/// depend on the clock moving between writes.
+fn write(path: PathBuf, content: impl AsRef<[u8]>, mtime: i64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+    filetime::set_file_mtime(&path, FileTime::from_unix_time(mtime, 0)).unwrap();
+}
+
+fn read(path: PathBuf) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+/// Every archived revision under an archive root, as (relative path, content).
+fn archived(archive_root: &Path) -> Vec<(String, String)> {
+    let mut found = vec![];
+    let Ok(runs) = fs::read_dir(archive_root) else {
+        return found;
+    };
+    for run in runs {
+        let run = run.unwrap().path();
+        for item in walkdir::WalkDir::new(&run) {
+            let item = item.unwrap();
+            if item.file_type().is_file() {
+                let rel = item.path().strip_prefix(&run).unwrap();
+                found.push((
+                    rel.to_string_lossy().replace('\\', "/"),
+                    fs::read_to_string(item.path()).unwrap(),
+                ));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn one_way_copies_updates_and_deletes() {
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "one", 1000);
+    write(f.src("sub/b.txt"), "two", 1000);
+    fs::create_dir(f.src("empty")).unwrap();
+
+    let report = f.run();
+    assert_eq!(report.files_created, 2);
+    assert_eq!(read(f.dst("a.txt")), "one");
+    assert_eq!(read(f.dst("sub/b.txt")), "two");
+    assert!(f.dst("empty").is_dir());
+
+    // A second run finds nothing to do.
+    assert_eq!(f.run().planned, vec![]);
+
+    write(f.src("a.txt"), "one changed", 2000);
+    fs::remove_dir_all(f.src("sub")).unwrap();
+    let report = f.run();
+    assert_eq!((report.files_updated, report.files_deleted), (1, 1));
+    assert_eq!(read(f.dst("a.txt")), "one changed");
+    assert!(!f.dst("sub").exists());
+}
+
+#[test]
+fn one_way_puts_back_the_source_version_of_a_file_edited_in_the_destination() {
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "source", 1000);
+    f.run();
+    // The destination copy is edited. A backup puts the source version back.
+    write(f.dst("a.txt"), "edited in destination", 5000);
+    f.run();
+    assert_eq!(read(f.dst("a.txt")), "source");
+    assert_eq!(read(f.src("a.txt")), "source");
+}
+
+#[test]
+fn keep_deleted_leaves_extra_destination_files() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.propagate_deletes = false;
+    write(f.src("a.txt"), "one", 1000);
+    f.run();
+    fs::remove_file(f.src("a.txt")).unwrap();
+    f.run();
+    assert_eq!(read(f.dst("a.txt")), "one");
+}
+
+#[test]
+fn archive_keeps_overwritten_and_deleted_revisions() {
+    for copy in [CopyMode::WholeFile, CopyMode::Delta] {
+        let mut f = Fixture::new(SyncMode::OneWay);
+        f.job.copy = copy;
+        f.job.archive.enabled = true;
+        write(f.src("doc.txt"), "v1", 1000);
+        write(f.src("old/gone.txt"), "bye", 1000);
+        f.run();
+
+        write(f.src("doc.txt"), "v2 longer", 2000);
+        fs::remove_file(f.src("old/gone.txt")).unwrap();
+        let report = f.run();
+        assert_eq!(report.archived, 2);
+        assert_eq!(read(f.dst("doc.txt")), "v2 longer");
+        assert!(!f.dst("old/gone.txt").exists());
+        assert_eq!(
+            archived(&f.dst(".passivesync/archive")),
+            vec![
+                ("doc.txt".to_string(), "v1".to_string()),
+                ("old/gone.txt".to_string(), "bye".to_string()),
+            ]
+        );
+
+        // The archive is not treated as content: nothing more to do, and it
+        // is not deleted for being absent from the source.
+        assert_eq!(f.run().planned, vec![]);
+        assert_eq!(archived(&f.dst(".passivesync/archive")).len(), 2);
+    }
+}
+
+#[test]
+fn archive_can_live_in_its_own_folder() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    let archive = f.job.source.parent().unwrap().join("revisions");
+    f.job.archive = ArchivePolicy {
+        enabled: true,
+        path: Some(archive.clone()),
+        retention_days: None,
+    };
+    write(f.src("doc.txt"), "v1", 1000);
+    f.run();
+    write(f.src("doc.txt"), "v2", 2000);
+    f.run();
+    assert_eq!(archived(&archive), vec![("doc.txt".into(), "v1".into())]);
+    assert!(!f.dst(".passivesync").exists());
+}
+
+#[test]
+fn old_archive_runs_are_pruned() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.archive = ArchivePolicy {
+        enabled: true,
+        path: None,
+        retention_days: Some(30),
+    };
+    let archive = f.dst(".passivesync/archive");
+    write(archive.join("20200101-000000/old.txt"), "ancient", 1000);
+    write(archive.join("not-a-run/keep.txt"), "not ours", 1000);
+    write(f.src("a.txt"), "one", 1000);
+    f.run();
+    assert!(!archive.join("20200101-000000").exists());
+    assert!(archive.join("not-a-run/keep.txt").exists());
+}
+
+#[test]
+fn delta_rewrites_only_changed_blocks() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.copy = CopyMode::Delta;
+    let block = passivesync_core::exec::DELTA_BLOCK;
+    let mut data: Vec<u8> = (0..block * 8 + 1234).map(|i| (i % 251) as u8).collect();
+    write(f.src("big.bin"), &data, 1000);
+    let first = f.run();
+    assert_eq!(first.bytes_written, data.len() as u64);
+
+    // Change one byte in the third block.
+    data[block * 2 + 7] ^= 0xff;
+    write(f.src("big.bin"), &data, 2000);
+    let report = f.run();
+    assert_eq!(report.bytes_copied, data.len() as u64);
+    assert_eq!(report.bytes_written, block as u64);
+    assert_eq!(fs::read(f.dst("big.bin")).unwrap(), data);
+
+    // Shrinking and growing both end up identical too.
+    data.truncate(block * 3 + 10);
+    write(f.src("big.bin"), &data, 3000);
+    let report = f.run();
+    assert_eq!(report.bytes_written, 0, "truncating needs no data written");
+    assert_eq!(fs::read(f.dst("big.bin")).unwrap(), data);
+
+    data.extend(std::iter::repeat_n(9u8, block));
+    write(f.src("big.bin"), &data, 4000);
+    f.run();
+    assert_eq!(fs::read(f.dst("big.bin")).unwrap(), data);
+}
+
+#[test]
+fn excluded_paths_are_left_out() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.exclude = vec!["*.tmp".into(), "cache".into()];
+    write(f.src("keep.txt"), "k", 1000);
+    write(f.src("skip.tmp"), "s", 1000);
+    write(f.src("cache/x.txt"), "x", 1000);
+    write(f.dst("already.tmp"), "untouched", 1000);
+    f.run();
+    assert!(f.dst("keep.txt").exists());
+    assert!(!f.dst("skip.tmp").exists());
+    assert!(!f.dst("cache").exists());
+    assert!(f.dst("already.tmp").exists());
+}
+
+#[test]
+fn dry_run_changes_nothing() {
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "one", 1000);
+    let options = RunOptions {
+        dry_run: true,
+        force: false,
+    };
+    let report = run_job(&f.job, &f.state, options).unwrap();
+    assert_eq!(report.planned.len(), 1);
+    assert!(!f.dst("a.txt").exists());
+}
+
+#[test]
+fn one_way_refuses_to_wipe_the_backup_when_the_source_is_empty() {
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "one", 1000);
+    f.run();
+    fs::remove_file(f.src("a.txt")).unwrap();
+
+    let error = run_job(&f.job, &f.state, RunOptions::default()).unwrap_err();
+    assert!(error.to_string().contains("source is empty"), "{error}");
+    assert!(f.dst("a.txt").exists());
+
+    let forced = RunOptions {
+        dry_run: false,
+        force: true,
+    };
+    run_job(&f.job, &f.state, forced).unwrap();
+    assert!(!f.dst("a.txt").exists());
+}
+
+#[test]
+fn unreachable_folders_fail_the_run() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.destination = f.job.destination.join("missing/deeper");
+    assert!(run_job(&f.job, &f.state, RunOptions::default()).is_err());
+    fs::remove_dir(&f.job.source).unwrap();
+    assert!(run_job(&f.job, &f.state, RunOptions::default()).is_err());
+}
+
+#[test]
+fn two_way_carries_changes_in_both_directions() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("from-src.txt"), "s", 1000);
+    write(f.dst("from-dst.txt"), "d", 1000);
+    write(f.dst("nested/deep.txt"), "deep", 1000);
+    f.run();
+    assert_eq!(read(f.dst("from-src.txt")), "s");
+    assert_eq!(read(f.src("from-dst.txt")), "d");
+    assert_eq!(read(f.src("nested/deep.txt")), "deep");
+    assert_eq!(f.run().planned, vec![]);
+
+    // An edit on each side to different files.
+    write(f.src("from-dst.txt"), "edited at source", 2000);
+    write(f.dst("from-src.txt"), "edited at destination", 2000);
+    let report = f.run();
+    assert_eq!(report.files_updated, 2);
+    assert_eq!(report.conflicts, Vec::<String>::new());
+    assert_eq!(read(f.dst("from-dst.txt")), "edited at source");
+    assert_eq!(read(f.src("from-src.txt")), "edited at destination");
+
+    // An older file replacing a newer one still counts as a change.
+    write(f.dst("from-src.txt"), "restored old copy", 500);
+    f.run();
+    assert_eq!(read(f.src("from-src.txt")), "restored old copy");
+}
+
+#[test]
+fn two_way_carries_deletes_and_an_edit_beats_a_delete() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "a", 1000);
+    write(f.src("b.txt"), "b", 1000);
+    write(f.src("dir/c.txt"), "c", 1000);
+    write(f.src("stay.txt"), "stay", 1000);
+    f.run();
+
+    fs::remove_file(f.dst("a.txt")).unwrap(); // deleted at destination
+    fs::remove_dir_all(f.src("dir")).unwrap(); // folder deleted at source
+    fs::remove_file(f.src("b.txt")).unwrap(); // deleted at source...
+    write(f.dst("b.txt"), "b edited", 2000); // ...but edited at destination
+    let report = f.run();
+    assert!(!f.src("a.txt").exists());
+    assert!(!f.dst("dir").exists());
+    assert_eq!(read(f.src("b.txt")), "b edited");
+    assert_eq!(report.files_deleted, 2);
+    assert_eq!(f.run().planned, vec![]);
+}
+
+#[test]
+fn two_way_conflict_keeps_both_versions() {
+    // Without the archive the losing version is saved beside the file.
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("doc.txt"), "base", 1000);
+    f.run();
+    write(f.src("doc.txt"), "source edit", 2000);
+    write(f.dst("doc.txt"), "destination edit, newer", 3000);
+    let report = f.run();
+    assert_eq!(report.conflicts, vec!["doc.txt".to_string()]);
+    assert_eq!(read(f.src("doc.txt")), "destination edit, newer");
+    assert_eq!(read(f.dst("doc.txt")), "destination edit, newer");
+    let saved: Vec<_> = fs::read_dir(&f.job.source)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("doc (conflict "))
+        .collect();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(read(f.src(&saved[0])), "source edit");
+    // The saved copy then syncs like any new file, and things settle.
+    f.run();
+    assert_eq!(read(f.dst(&saved[0])), "source edit");
+    assert_eq!(f.run().planned, vec![]);
+
+    // With the archive on, the losing version goes there instead.
+    let mut f = Fixture::new(SyncMode::TwoWay);
+    f.job.archive.enabled = true;
+    write(f.src("doc.txt"), "base", 1000);
+    f.run();
+    write(f.src("doc.txt"), "source edit, newer", 3000);
+    write(f.dst("doc.txt"), "destination edit", 2000);
+    f.run();
+    assert_eq!(read(f.dst("doc.txt")), "source edit, newer");
+    assert_eq!(
+        archived(&f.dst(".passivesync/archive")),
+        vec![("doc.txt".to_string(), "destination edit".to_string())]
+    );
+}
+
+#[test]
+fn two_way_first_run_with_different_files_is_a_conflict_not_a_loss() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("doc.txt"), "source version", 1000);
+    write(f.dst("doc.txt"), "destination version", 2000);
+    let report = f.run();
+    assert_eq!(report.conflicts.len(), 1);
+    let names: Vec<_> = fs::read_dir(&f.job.source).unwrap().collect();
+    assert_eq!(names.len(), 2, "winner and the saved loser");
+}
+
+#[test]
+fn two_way_refuses_when_one_side_empties() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "a", 1000);
+    f.run();
+    // The destination share drops out and shows as an empty folder.
+    fs::remove_file(f.dst("a.txt")).unwrap();
+    let error = run_job(&f.job, &f.state, RunOptions::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("one side is now empty"),
+        "{error}"
+    );
+    assert!(f.src("a.txt").exists());
+}
+
+#[test]
+fn two_way_without_deletes_restores_the_file() {
+    let mut f = Fixture::new(SyncMode::TwoWay);
+    f.job.propagate_deletes = false;
+    write(f.src("a.txt"), "a", 1000);
+    write(f.src("b.txt"), "b", 1000);
+    f.run();
+    fs::remove_file(f.dst("a.txt")).unwrap();
+    f.run();
+    assert_eq!(read(f.dst("a.txt")), "a");
+    assert_eq!(read(f.src("a.txt")), "a");
+}
+
+#[test]
+fn file_against_folder_is_skipped_and_reported() {
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("thing"), "a file", 1000);
+    fs::create_dir(f.dst("thing")).unwrap();
+    let report = f.run();
+    assert_eq!(report.skipped.len(), 1);
+    assert!(f.dst("thing").is_dir());
+}
