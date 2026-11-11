@@ -1,6 +1,24 @@
 //! Keeps jobs running: in real time as files change, at an interval, or on
 //! a cron schedule. Each job gets its own thread, so a job never overlaps
 //! with itself and a slow job does not hold up the others.
+//!
+//! # Failsafes for real-time jobs
+//!
+//! A real-time job runs whenever something changes, and a run that goes
+//! wrong can itself change things: a half-written file, or a copy the
+//! destination will not keep. Left alone that is a loop. So:
+//!
+//! - **Back off after a failed run.** The job waits before it runs again:
+//!   30 seconds, then double each time, up to 15 minutes. Changes seen
+//!   while waiting are not lost; they are picked up by the retry. One clean
+//!   run resets the wait.
+//! - **Catch copies that do not stick.** If a run copies a file that the
+//!   run before also copied, and the file has not changed in between, the
+//!   copy is not taking. That is reported as an error, which backs the job
+//!   off like any other failure.
+//! - **Recover the watcher.** If the folder cannot be watched (say the
+//!   source is not connected yet), setting it up is retried on the same
+//!   schedule instead of the job stopping for good.
 
 use std::path::Path;
 use std::str::FromStr;
@@ -15,10 +33,14 @@ use notify::{EventKind, RecursiveMode, Watcher};
 
 use crate::config::Config;
 use crate::engine::{run_job, Report, RunOptions};
+use crate::exec::Transfer;
 use crate::job::{Job, SyncMode, Trigger};
 use crate::scan::is_internal;
 
 const TICK: Duration = Duration::from_millis(200);
+
+/// Most stuck files named in one run's errors.
+const STUCK_NAMED: usize = 10;
 
 /// What the runner reports as it works.
 pub enum Event<'a> {
@@ -26,9 +48,43 @@ pub enum Event<'a> {
     Started(&'a Job),
     /// A run finished, or the job's trigger could not be set up.
     Finished(&'a Job, &'a Result<Report>),
+    /// A real-time job failed and is waiting before it tries again.
+    Retrying {
+        job: &'a Job,
+        /// Failed runs in a row so far.
+        failures: u32,
+        /// How long until the next try.
+        after: Duration,
+    },
 }
 
 pub type OnEvent<'a> = &'a (dyn Fn(Event) + Sync);
+
+/// How long a failing real-time job waits before trying again.
+#[derive(Clone, Copy, Debug)]
+pub struct Backoff {
+    /// Wait after the first failure. Doubles with each failure after.
+    pub first: Duration,
+    /// The longest wait.
+    pub max: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Backoff {
+            first: Duration::from_secs(30),
+            max: Duration::from_secs(15 * 60),
+        }
+    }
+}
+
+impl Backoff {
+    /// The wait after `failures` failed runs in a row.
+    pub fn delay(&self, failures: u32) -> Duration {
+        let doublings = failures.saturating_sub(1).min(20);
+        self.first.saturating_mul(1 << doublings).min(self.max)
+    }
+}
 
 /// Runs every enabled job that has a trigger until `stop` is set.
 pub fn run_all(
@@ -36,6 +92,17 @@ pub fn run_all(
     state_dir: &Path,
     stop: &AtomicBool,
     on_event: OnEvent,
+) -> Result<()> {
+    run_all_with(config, state_dir, stop, on_event, Backoff::default())
+}
+
+/// `run_all` with a chosen retry schedule.
+pub fn run_all_with(
+    config: &Config,
+    state_dir: &Path,
+    stop: &AtomicBool,
+    on_event: OnEvent,
+    backoff: Backoff,
 ) -> Result<()> {
     let jobs: Vec<&Job> = config
         .jobs
@@ -48,31 +115,60 @@ pub fn run_all(
     thread::scope(|scope| {
         for job in jobs {
             scope.spawn(move || {
-                let run = || {
+                // Runs the job once. `before` is what the run before copied.
+                // Returns whether this run failed, and what it copied.
+                let run = |before: &[Transfer]| -> (bool, Vec<Transfer>) {
                     on_event(Event::Started(job));
-                    let result = run_job(job, state_dir, RunOptions::default());
-                    on_event(Event::Finished(job, &result));
-                };
-                let result = match &job.trigger {
-                    Trigger::Manual => Ok(()),
-                    Trigger::Interval { every_secs } => {
-                        interval(Duration::from_secs(*every_secs), stop, &run);
-                        Ok(())
+                    let mut result = run_job(job, state_dir, RunOptions::default());
+                    if let Ok(report) = &mut result {
+                        flag_stuck(report, before);
                     }
-                    Trigger::Cron { expression } => cron(expression, stop, &run),
+                    on_event(Event::Finished(job, &result));
+                    match result {
+                        Ok(report) => (!report.errors.is_empty(), report.transfers),
+                        Err(_) => (true, Vec::new()),
+                    }
+                };
+                match &job.trigger {
+                    Trigger::Manual => {}
+                    Trigger::Interval { every_secs } => {
+                        interval(Duration::from_secs(*every_secs), stop, &run)
+                    }
+                    Trigger::Cron { expression } => {
+                        if let Err(e) = cron(expression, stop, &run) {
+                            on_event(Event::Finished(job, &Err(e)));
+                        }
+                    }
                     Trigger::Realtime {
                         debounce_ms,
                         rescan_secs,
-                    } => realtime(
-                        job,
-                        Duration::from_millis(*debounce_ms),
-                        rescan_secs.map(Duration::from_secs),
-                        stop,
-                        &run,
-                    ),
-                };
-                if let Err(e) = result {
-                    on_event(Event::Finished(job, &Err(e)));
+                    } => {
+                        let mut health = Health {
+                            job,
+                            backoff,
+                            on_event,
+                            failures: 0,
+                        };
+                        // `realtime` only returns an error when the watcher
+                        // cannot be set up or dies. Wait, then set it up again.
+                        while let Err(e) = realtime(
+                            job,
+                            Duration::from_millis(*debounce_ms),
+                            rescan_secs.map(Duration::from_secs),
+                            stop,
+                            &run,
+                            &mut health,
+                        ) {
+                            on_event(Event::Finished(job, &Err(e)));
+                            let retry_at = Instant::now() + health.failed();
+                            while Instant::now() < retry_at && !stopped(stop) {
+                                thread::sleep(TICK);
+                            }
+                            if stopped(stop) {
+                                break;
+                            }
+                        }
+                    }
                 }
             });
         }
@@ -80,13 +176,68 @@ pub fn run_all(
     Ok(())
 }
 
+/// A file copied in two runs in a row, unchanged in between, means the first
+/// copy did not take. Report those as errors so they are seen and so the
+/// job backs off instead of copying the same file forever.
+fn flag_stuck(report: &mut Report, before: &[Transfer]) {
+    let stuck: Vec<&Transfer> = report
+        .transfers
+        .iter()
+        .filter(|now| before.contains(now))
+        .collect();
+    let more = stuck.len().saturating_sub(STUCK_NAMED);
+    let mut errors: Vec<(String, String)> = stuck
+        .iter()
+        .take(STUCK_NAMED)
+        .map(|t| {
+            (
+                t.path.clone(),
+                "was copied again although it has not changed since the last run. \
+                 If this keeps happening, the other folder is not keeping the file's size or time"
+                    .to_string(),
+            )
+        })
+        .collect();
+    if more > 0 {
+        errors.push((
+            format!("{more} more file(s)"),
+            "were also copied again without having changed".to_string(),
+        ));
+    }
+    report.errors.extend(errors);
+}
+
+/// Tracks a real-time job's run of failures and announces each wait.
+struct Health<'a> {
+    job: &'a Job,
+    backoff: Backoff,
+    on_event: OnEvent<'a>,
+    failures: u32,
+}
+
+impl Health<'_> {
+    /// Counts a failure and returns how long to wait before trying again.
+    fn failed(&mut self) -> Duration {
+        self.failures += 1;
+        let after = self.backoff.delay(self.failures);
+        (self.on_event)(Event::Retrying {
+            job: self.job,
+            failures: self.failures,
+            after,
+        });
+        after
+    }
+}
+
 fn stopped(stop: &AtomicBool) -> bool {
     stop.load(Ordering::Relaxed)
 }
 
-fn interval(every: Duration, stop: &AtomicBool, run: &dyn Fn()) {
+type Run<'a> = &'a dyn Fn(&[Transfer]) -> (bool, Vec<Transfer>);
+
+fn interval(every: Duration, stop: &AtomicBool, run: Run) {
     while !stopped(stop) {
-        run();
+        run(&[]);
         let next = Instant::now() + every;
         while Instant::now() < next && !stopped(stop) {
             thread::sleep(TICK);
@@ -94,7 +245,7 @@ fn interval(every: Duration, stop: &AtomicBool, run: &dyn Fn()) {
     }
 }
 
-fn cron(expression: &str, stop: &AtomicBool, run: &dyn Fn()) -> Result<()> {
+fn cron(expression: &str, stop: &AtomicBool, run: Run) -> Result<()> {
     let schedule = cron::Schedule::from_str(expression)
         .with_context(|| format!("bad cron expression \"{expression}\""))?;
     while !stopped(stop) {
@@ -107,7 +258,7 @@ fn cron(expression: &str, stop: &AtomicBool, run: &dyn Fn()) -> Result<()> {
             }
             thread::sleep(TICK);
         }
-        run();
+        run(&[]);
     }
     Ok(())
 }
@@ -117,7 +268,8 @@ fn realtime(
     debounce: Duration,
     rescan: Option<Duration>,
     stop: &AtomicBool,
-    run: &dyn Fn(),
+    run: Run,
+    health: &mut Health,
 ) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |event| {
@@ -125,7 +277,7 @@ fn realtime(
     })?;
     watcher
         .watch(&job.source, RecursiveMode::Recursive)
-        .with_context(|| format!("watching {}", job.source.display()))?;
+        .with_context(|| format!("cannot watch {} for changes", job.source.display()))?;
     if job.mode == SyncMode::TwoWay {
         // Shares often cannot be watched. The rescan covers for that.
         if let Err(e) = watcher.watch(&job.destination, RecursiveMode::Recursive) {
@@ -141,8 +293,23 @@ fn realtime(
     let max_wait = (debounce * 10).max(Duration::from_secs(30));
     // When the first and the latest change since the last run arrived.
     let mut pending: Option<(Instant, Instant)> = None;
-    run();
-    let mut last_run = Instant::now();
+    // After a failed run: no run of any kind before this time, then a retry.
+    let mut hold: Option<Instant> = None;
+    let mut copied_last: Vec<Transfer> = Vec::new();
+    let mut last_run;
+
+    let mut run_once = |hold: &mut Option<Instant>, health: &mut Health| {
+        let (failed, copied) = run(&copied_last);
+        copied_last = copied;
+        *hold = if failed {
+            Some(Instant::now() + health.failed())
+        } else {
+            health.failures = 0;
+            None
+        };
+        Instant::now()
+    };
+    last_run = run_once(&mut hold, health);
 
     while !stopped(stop) {
         let changed = match rx.recv_timeout(TICK) {
@@ -153,19 +320,24 @@ fn realtime(
                 true
             }
             Err(RecvTimeoutError::Timeout) => false,
-            Err(RecvTimeoutError::Disconnected) => bail!("file watcher stopped"),
+            Err(RecvTimeoutError::Disconnected) => bail!("the file watcher stopped"),
         };
         let now = Instant::now();
         if changed {
             pending = Some((pending.map_or(now, |(first, _)| first), now));
         }
-        let due = pending
-            .is_some_and(|(first, latest)| now - latest >= debounce || now - first >= max_wait)
-            || rescan.is_some_and(|every| now - last_run >= every);
+        let due = match hold {
+            // Backing off: nothing runs until the wait is over, then retry.
+            Some(until) => now >= until,
+            None => {
+                pending.is_some_and(|(first, latest)| {
+                    now - latest >= debounce || now - first >= max_wait
+                }) || rescan.is_some_and(|every| now - last_run >= every)
+            }
+        };
         if due {
             pending = None;
-            run();
-            last_run = Instant::now();
+            last_run = run_once(&mut hold, health);
         }
     }
     Ok(())
@@ -184,4 +356,40 @@ fn is_relevant(job: &Job, event: &notify::Event) -> bool {
             // A path under neither root is unexpected, so err towards running.
             !rel.is_ok_and(is_internal)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::Side;
+
+    #[test]
+    fn backoff_doubles_up_to_the_cap() {
+        let backoff = Backoff::default();
+        let secs: Vec<u64> = (1..=8).map(|n| backoff.delay(n).as_secs()).collect();
+        assert_eq!(secs, [30, 60, 120, 240, 480, 900, 900, 900]);
+        assert_eq!(backoff.delay(u32::MAX).as_secs(), 900);
+    }
+
+    #[test]
+    fn a_file_copied_twice_unchanged_is_flagged() {
+        let copy = |path: &str, mtime_ms| Transfer {
+            path: path.into(),
+            to: Side::Destination,
+            size: 5,
+            mtime_ms,
+        };
+        let before = vec![copy("same.txt", 1000), copy("edited.txt", 1000)];
+        let mut report = Report {
+            transfers: vec![
+                copy("same.txt", 1000),
+                copy("edited.txt", 2000),
+                copy("new.txt", 1000),
+            ],
+            ..Default::default()
+        };
+        flag_stuck(&mut report, &before);
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].0, "same.txt");
+    }
 }

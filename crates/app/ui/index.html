@@ -131,6 +131,11 @@
       </div>
 
       <div class="field">
+        <label class="check"><input type="checkbox" id="f-verify">
+          <span><b>Verify copies with a checksum</b><small>Each copy is read back and compared with the original. Slower, and a copy that does not match is reported and never kept.</small></span></label>
+      </div>
+
+      <div class="field">
         <label class="check"><input type="checkbox" id="f-deletes" checked>
           <span><b>Carry deletions across</b><small>When a file is deleted on one side, delete it on the other.</small></span></label>
       </div>
@@ -156,6 +161,20 @@
   <div class="dialog-actions">
     <button type="button" class="ghost" data-close>Close</button>
     <button type="button" class="primary" id="preview-run">Run now</button>
+  </div>
+</dialog>
+
+<dialog id="log">
+  <div class="log-head">
+    <h2 id="log-title">Log</h2>
+    <label class="check"><input type="checkbox" id="log-errors"> <span>Errors only</span></label>
+  </div>
+  <p id="log-note" class="muted"></p>
+  <ul id="log-list" class="activity log-list"></ul>
+  <p class="muted log-path">Saved in <code id="log-path"></code></p>
+  <div class="dialog-actions">
+    <button type="button" class="ghost" id="log-clear">Clear log</button>
+    <button type="button" class="primary" data-close>Close</button>
   </div>
 </dialog>
 

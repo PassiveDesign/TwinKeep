@@ -9,6 +9,7 @@ pub mod config;
 pub mod engine;
 pub mod exec;
 pub mod job;
+pub mod joblog;
 pub mod plan;
 pub mod runner;
 pub mod scan;

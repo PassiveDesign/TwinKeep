@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
+blake3 = { version = "1.8.7", features = ["pure"] }
 chrono = "0.4.45"
 cron = "0.17.0"
 directories = "6.0.0"

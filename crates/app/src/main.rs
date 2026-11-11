@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+use passivesync_core::joblog::{self, Entry};
 use passivesync_core::runner::{self, Event};
 use passivesync_core::state::State;
 use passivesync_core::{config, run_job, Config, Job, Report, RunOptions};
@@ -27,6 +28,7 @@ const ACTIVITY_LIMIT: usize = 200;
 struct App {
     config_path: PathBuf,
     state_dir: PathBuf,
+    log_dir: PathBuf,
     inner: Mutex<Inner>,
 }
 
@@ -38,7 +40,7 @@ struct Inner {
     load_error: Option<String>,
     paused: bool,
     status: HashMap<String, Status>,
-    activity: VecDeque<Activity>,
+    activity: VecDeque<Entry>,
     /// Stop flag of the background runner now in charge, if any.
     runner_stop: Option<Arc<AtomicBool>>,
     pause_item: Option<CheckMenuItem<tauri::Wry>>,
@@ -47,31 +49,32 @@ struct Inner {
 #[derive(Clone, Default, Serialize)]
 struct Status {
     running: bool,
-    last: Option<Activity>,
+    last: Option<Entry>,
+    /// Set while a failing real-time job waits to try again.
+    retry: Option<Retry>,
 }
 
-/// How one run went.
-#[derive(Clone, Serialize, PartialEq)]
-struct Activity {
+#[derive(Clone, Serialize)]
+struct Retry {
+    /// Failed runs in a row.
+    failures: u32,
+    /// Local time of the next try, `HH:MM:SS`.
     at: String,
-    job: String,
-    ok: bool,
-    text: String,
-    details: Vec<String>,
 }
 
 #[derive(Serialize)]
 struct JobView {
     job: Job,
     running: bool,
-    last: Option<Activity>,
+    last: Option<Entry>,
+    retry: Option<Retry>,
 }
 
 /// Everything the window shows, in one call.
 #[derive(Serialize)]
 struct Snapshot {
     jobs: Vec<JobView>,
-    activity: Vec<Activity>,
+    activity: Vec<Entry>,
     paused: bool,
     config_path: String,
     load_error: Option<String>,
@@ -85,58 +88,38 @@ impl App {
     }
 
     fn started(&self, job: &str) {
-        self.lock()
-            .status
-            .entry(job.to_string())
-            .or_default()
-            .running = true;
+        let mut inner = self.lock();
+        let status = inner.status.entry(job.to_string()).or_default();
+        status.running = true;
+        status.retry = None;
     }
 
-    /// Records a finished run. Background runs that found nothing to do are
-    /// left out of the Activity view, as is an error that keeps repeating.
+    /// Records a finished run in the job's status, and in the Activity view
+    /// and the job's log file if it is worth keeping: it changed files, had
+    /// a problem, or was started by hand. A failure that only repeats the
+    /// one before is recorded once.
     fn finished(&self, job: &str, result: &Result<Report, String>, manual: bool) {
-        let (ok, text, details, notable) = match result {
-            Ok(report) => {
-                let mut details: Vec<String> = Vec::new();
-                for path in &report.conflicts {
-                    details.push(format!(
-                        "Conflict: {path} changed on both sides. Kept the newer, saved the other."
-                    ));
-                }
-                for (path, reason) in &report.skipped {
-                    details.push(format!("Skipped: {path} {reason}"));
-                }
-                for (path, error) in &report.errors {
-                    details.push(format!("Failed: {path}: {error}"));
-                }
-                let text = if report.changed_anything() || !report.errors.is_empty() {
-                    report.summary()
-                } else {
-                    "Up to date".to_string()
-                };
-                let notable = report.changed_anything() || !details.is_empty();
-                (report.errors.is_empty(), text, details, notable)
-            }
-            Err(error) => (false, error.clone(), Vec::new(), true),
-        };
-        let entry = Activity {
-            at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            job: job.to_string(),
-            ok,
-            text,
-            details,
-        };
+        let (entry, notable) = Entry::from_run(job, result);
         let mut inner = self.lock();
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = false;
-        let repeat = status.last.as_ref().is_some_and(|last| {
-            !last.ok && !entry.ok && last.text == entry.text && last.details == entry.details
-        });
+        let repeat = status.last.as_ref().is_some_and(|last| entry.repeats(last));
         status.last = Some(entry.clone());
         if manual || (notable && !repeat) {
+            if let Err(error) = joblog::append(&self.log_dir, &entry) {
+                log::warn!("could not write the job log: {error}");
+            }
             inner.activity.push_front(entry);
             inner.activity.truncate(ACTIVITY_LIMIT);
         }
+    }
+
+    fn retrying(&self, job: &str, failures: u32, after: std::time::Duration) {
+        let at = chrono::Local::now() + after;
+        self.lock().status.entry(job.to_string()).or_default().retry = Some(Retry {
+            failures,
+            at: at.format("%H:%M:%S").to_string(),
+        });
     }
 
     fn save(&self, inner: &Inner) -> Result<(), String> {
@@ -168,6 +151,10 @@ fn restart_runner(handle: &AppHandle) {
         if let Some(old) = inner.runner_stop.take() {
             old.store(true, Ordering::Relaxed);
         }
+        // The new runner starts every job afresh, with no waits pending.
+        for status in inner.status.values_mut() {
+            status.retry = None;
+        }
         if inner.paused {
             return;
         }
@@ -188,6 +175,11 @@ fn restart_runner(handle: &AppHandle) {
                     };
                     app.finished(&job.name, &result, false);
                 }
+                Event::Retrying {
+                    job,
+                    failures,
+                    after,
+                } => app.retrying(&job.name, failures, after),
             }
             changed(&handle);
         });
@@ -208,6 +200,7 @@ fn snapshot(app: Shared) -> Snapshot {
                     job: job.clone(),
                     running: status.running,
                     last: status.last,
+                    retry: status.retry,
                 }
             })
             .collect(),
@@ -257,6 +250,10 @@ fn save_job(
                 State::file(&app.state_dir, &old),
                 State::file(&app.state_dir, &job.name),
             );
+            let _ = std::fs::rename(
+                joblog::file(&app.log_dir, &old),
+                joblog::file(&app.log_dir, &job.name),
+            );
             if let Some(status) = inner.status.remove(&old) {
                 inner.status.insert(job.name.clone(), status);
             }
@@ -280,6 +277,7 @@ fn delete_job(handle: AppHandle, app: Shared, name: String) -> Result<(), String
         inner.status.remove(&name);
         // A later job of the same name must not inherit this one's memory.
         let _ = std::fs::remove_file(State::file(&app.state_dir, &name));
+        let _ = joblog::clear(&app.log_dir, &name);
     }
     restart_runner(&handle);
     changed(&handle);
@@ -358,6 +356,29 @@ fn preview(app: Shared, name: String) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// A job's log, newest first, and where it is kept.
+#[derive(Serialize)]
+struct JobLog {
+    entries: Vec<Entry>,
+    path: String,
+}
+
+/// How many log entries the window shows.
+const LOG_SHOWN: usize = 300;
+
+#[tauri::command(async)]
+fn job_log(app: Shared, name: String) -> Result<JobLog, String> {
+    Ok(JobLog {
+        entries: joblog::read(&app.log_dir, &name, LOG_SHOWN).map_err(|e| e.to_string())?,
+        path: joblog::file(&app.log_dir, &name).display().to_string(),
+    })
+}
+
+#[tauri::command(async)]
+fn clear_job_log(app: Shared, name: String) -> Result<(), String> {
+    joblog::clear(&app.log_dir, &name).map_err(|e| e.to_string())
+}
+
 fn apply_paused(handle: &AppHandle, paused: bool) {
     let app = handle.state::<Arc<App>>();
     {
@@ -434,6 +455,7 @@ fn main() {
     }
     let app = Arc::new(App {
         state_dir: config::state_dir(&config_path),
+        log_dir: joblog::log_dir(&config_path),
         config_path,
         inner: Mutex::new(inner),
     });
@@ -453,7 +475,9 @@ fn main() {
             set_enabled,
             run_now,
             preview,
-            set_paused
+            set_paused,
+            job_log,
+            clear_job_log
         ])
         .setup(|app| {
             let handle = app.handle();

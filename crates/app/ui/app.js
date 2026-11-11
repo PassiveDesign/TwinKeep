@@ -111,7 +111,7 @@ function detailList(details) {
   return h("ul", { class: "details" }, ...details.map((line) => h("li", {}, line)));
 }
 
-function jobCard({ job, running, last }) {
+function jobCard({ job, running, last, retry }) {
   const twoWay = job.mode === "two-way";
   const chips = [
     twoWay ? "Two-way sync" : "One-way backup",
@@ -125,6 +125,7 @@ function jobCard({ job, running, last }) {
         : "Old versions kept",
     );
   }
+  if (job.verify) chips.push("Checksum verified");
   if (!job.propagate_deletes) chips.push("Deletions not carried across");
 
   let badge = null;
@@ -143,7 +144,17 @@ function jobCard({ job, running, last }) {
       "div",
       { class: `status ${last.ok ? "good" : "bad"}` },
       `${last.at}: ${last.text.replace(", or run with force to go ahead", "")}`,
-      detailList(last.details),
+      detailList(last.details.slice(0, 5)),
+      last.details.length > 5 &&
+        h(
+          "p",
+          {},
+          h(
+            "button",
+            { class: "linkish", onclick: () => openLog(job) },
+            `See all ${last.details.length} lines in the log`,
+          ),
+        ),
       blocked &&
         h(
           "p",
@@ -195,6 +206,7 @@ function jobCard({ job, running, last }) {
           "Run now",
         ),
         h("button", { onclick: () => openPreview(job) }, "Preview"),
+        h("button", { onclick: () => openLog(job) }, "Log"),
         h("button", { onclick: () => openEditor(job) }, "Edit"),
         h(
           "button",
@@ -220,6 +232,16 @@ function jobCard({ job, running, last }) {
     ),
     h("div", { class: "chips" }, ...chips.map((text) => h("span", { class: "chip" }, text))),
     status,
+    // A real-time job that keeps failing waits longer each time, so one
+    // fault cannot make it run in a loop.
+    retry &&
+      !running &&
+      h(
+        "div",
+        { class: "retry" },
+        `Failed ${retry.failures} time${retry.failures === 1 ? "" : "s"} in a row. ` +
+          `Waiting before the next try, at ${retry.at}.`,
+      ),
   );
 }
 
@@ -264,6 +286,68 @@ async function openPreview(job) {
   }
 }
 
+// -------------------------------------------------------------------- log
+
+/** The job whose log is open, or null. */
+let logJob = null;
+let logEntries = [];
+
+function drawLog() {
+  const errorsOnly = $("log-errors").checked;
+  const shown = logEntries.filter((entry) => !errorsOnly || !entry.ok);
+  $("log-list").replaceChildren(
+    ...shown.map((entry) =>
+      h(
+        "li",
+        { class: entry.ok ? "" : "failed" },
+        h("span", { class: "when" }, entry.at),
+        h("span", { class: entry.ok ? "" : "bad" }, entry.text),
+        detailList(entry.details),
+      ),
+    ),
+  );
+  const failed = logEntries.filter((entry) => !entry.ok).length;
+  if (logEntries.length === 0) {
+    $("log-note").textContent =
+      "Nothing logged yet. Runs that change files, runs that fail, and runs you start by hand are logged.";
+  } else if (shown.length === 0) {
+    $("log-note").textContent = "No errors logged.";
+  } else {
+    $("log-note").textContent =
+      `${logEntries.length} run${logEntries.length === 1 ? "" : "s"} logged, ${failed} with errors. Newest first.`;
+  }
+  $("log-clear").disabled = logEntries.length === 0;
+}
+
+async function loadLog() {
+  if (!logJob) return;
+  try {
+    const log = await invoke("job_log", { name: logJob.name });
+    logEntries = log.entries;
+    $("log-path").textContent = log.path;
+    drawLog();
+  } catch (error) {
+    $("log-note").textContent = `Could not read the log: ${error}`;
+  }
+}
+
+function openLog(job) {
+  logJob = job;
+  logEntries = [];
+  $("log-title").textContent = `Log of "${job.name}"`;
+  $("log-list").replaceChildren();
+  $("log-note").textContent = "";
+  $("log").showModal();
+  loadLog();
+}
+$("log").addEventListener("close", () => (logJob = null));
+$("log-errors").addEventListener("change", drawLog);
+$("log-clear").addEventListener("click", async () => {
+  if (!logJob) return;
+  await act("clear_job_log", { name: logJob.name });
+  loadLog();
+});
+
 // ----------------------------------------------------------------- editor
 
 /** The job being edited, or null for a new one. */
@@ -302,6 +386,7 @@ function openEditor(job) {
     $("f-retention").value = job.archive.retention_days ?? "";
     $("f-archive-path").value = job.archive.path ?? "";
     $("f-deletes").checked = job.propagate_deletes;
+    $("f-verify").checked = Boolean(job.verify);
     $("f-exclude").value = (job.exclude ?? []).join("\n");
 
     const t = job.trigger;
@@ -386,6 +471,7 @@ function readEditor() {
     copy: radio("copy"),
     propagate_deletes: $("f-deletes").checked,
     archive,
+    verify: $("f-verify").checked,
     exclude: $("f-exclude")
       .value.split("\n")
       .map((line) => line.trim())
@@ -443,5 +529,8 @@ $("banner-error").addEventListener("click", () => {
   if (!snapshot.load_error) $("banner-error").hidden = true;
 });
 
-listen("changed", refresh);
+listen("changed", () => {
+  refresh();
+  loadLog(); // keeps an open log up to date
+});
 refresh();
