@@ -26,6 +26,10 @@ pub struct Report {
     pub dirs_deleted: usize,
     /// Old revisions kept in the archive.
     pub archived: usize,
+    /// Copies read back and found to match the source by checksum.
+    pub verified: usize,
+    /// Every file copied, with the size and time of the version copied.
+    pub transfers: Vec<Transfer>,
     /// Total size of the files copied.
     pub bytes_copied: u64,
     /// Bytes actually written to do it. Lower than `bytes_copied` when delta
@@ -39,6 +43,16 @@ pub struct Report {
     pub errors: Vec<(String, String)>,
 }
 
+/// One successful copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub path: String,
+    /// The side copied onto.
+    pub to: Side,
+    pub size: u64,
+    pub mtime_ms: i64,
+}
+
 impl Report {
     pub fn changed_anything(&self) -> bool {
         self.dirs_created
@@ -47,6 +61,30 @@ impl Report {
             + self.files_deleted
             + self.dirs_deleted
             > 0
+    }
+
+    /// One line on what the run did.
+    pub fn summary(&self) -> String {
+        let mut text = format!(
+            "{} created, {} updated, {} deleted, {} archived",
+            self.files_created, self.files_updated, self.files_deleted, self.archived
+        );
+        if self.verified > 0 {
+            text.push_str(&format!(", {} verified", self.verified));
+        }
+        if self.bytes_copied > 0 {
+            text.push_str(&format!(
+                "; wrote {} of {} bytes",
+                self.bytes_written, self.bytes_copied
+            ));
+        }
+        if !self.conflicts.is_empty() {
+            text.push_str(&format!("; {} conflict(s)", self.conflicts.len()));
+        }
+        if !self.errors.is_empty() {
+            text.push_str(&format!("; {} failed", self.errors.len()));
+        }
+        text
     }
 }
 
@@ -63,18 +101,9 @@ pub fn execute(job: &Job, plan: &Plan, stamp: &str, report: &mut Report) {
                 path,
                 fs::create_dir_all(root(*side).join(path)).map(|()| report.dirs_created += 1),
             ),
-            Action::Copy { to, path, conflict } => (
-                path,
-                copy(
-                    job,
-                    root(to.other()),
-                    root(*to),
-                    path,
-                    *conflict,
-                    stamp,
-                    report,
-                ),
-            ),
+            Action::Copy { to, path, conflict } => {
+                (path, copy(job, *to, path, *conflict, stamp, report))
+            }
             Action::Delete {
                 side,
                 path,
@@ -101,13 +130,16 @@ pub fn execute(job: &Job, plan: &Plan, stamp: &str, report: &mut Report) {
 
 fn copy(
     job: &Job,
-    from_root: &Path,
-    to_root: &Path,
+    to: Side,
     rel: &str,
     conflict: bool,
     stamp: &str,
     report: &mut Report,
 ) -> io::Result<()> {
+    let (from_root, to_root) = match to {
+        Side::Destination => (&job.source, &job.destination),
+        Side::Source => (&job.destination, &job.source),
+    };
     let src = from_root.join(rel);
     let dst = to_root.join(rel);
     if let Some(parent) = dst.parent() {
@@ -137,12 +169,43 @@ fn copy(
         base = false;
     }
 
-    let written = if base && delta {
-        delta_copy(&src, &dst)?
-    } else {
-        whole_copy(&src, &dst, mtime)?
+    // With verify on, a copy that does not match the source is an error.
+    // A whole-file copy is checked before it replaces the target. A delta
+    // copy is checked in place and redone as a whole-file copy if it is off.
+    let check = |copy: &Path| -> io::Result<()> {
+        if job.verify && checksum(&src)? != checksum(copy)? {
+            let now = fs::metadata(&src)?;
+            let moved =
+                now.len() != src_meta.len() || FileTime::from_last_modification_time(&now) != mtime;
+            return Err(io::Error::other(if moved {
+                "the file changed while it was being copied; it will be copied again on the next run"
+            } else {
+                "checksum mismatch: the copy does not match the source"
+            }));
+        }
+        Ok(())
     };
+    let mut written = 0;
+    let mut done = false;
+    if base && delta {
+        written = delta_copy(&src, &dst)?;
+        done = check(&dst).is_ok();
+    }
+    if !done {
+        written += whole_copy(&src, &dst, mtime, &check)?;
+    }
+    // The time is set last, so a copy that failed part way still looks
+    // different from the source and is redone on the next run.
     filetime::set_file_mtime(&dst, mtime)?;
+    if job.verify {
+        report.verified += 1;
+    }
+    report.transfers.push(Transfer {
+        path: rel.to_string(),
+        to,
+        size: src_meta.len(),
+        mtime_ms: crate::scan::Entry::from_metadata(&src_meta).mtime_ms,
+    });
 
     if existed {
         report.files_updated += 1;
@@ -169,12 +232,19 @@ fn conflict_name(file: &Path, stamp: &str) -> PathBuf {
 
 /// Copies to a temporary file beside the target, then renames it into place,
 /// so the target is never seen half written.
-fn whole_copy(src: &Path, dst: &Path, mtime: FileTime) -> io::Result<u64> {
+/// `check` sees the temporary file before it replaces anything.
+fn whole_copy(
+    src: &Path,
+    dst: &Path,
+    mtime: FileTime,
+    check: &dyn Fn(&Path) -> io::Result<()>,
+) -> io::Result<u64> {
     let mut name = std::ffi::OsString::from(".");
     name.push(dst.file_name().unwrap_or_default());
     name.push(crate::TEMP_SUFFIX);
     let tmp = dst.with_file_name(name);
     let result = fs::copy(src, &tmp).and_then(|bytes| {
+        check(&tmp)?;
         filetime::set_file_mtime(&tmp, mtime)?;
         fs::rename(&tmp, dst)?;
         Ok(bytes)
@@ -222,6 +292,24 @@ pub fn delta_copy(src: &Path, dst: &Path) -> io::Result<u64> {
     Ok(written)
 }
 
+/// BLAKE3 checksum of a file's contents.
+pub fn checksum(path: &Path) -> io::Result<blake3::Hash> {
+    let mut file = File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(hasher.finalize())
+}
+
 fn read_full(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -250,5 +338,51 @@ fn delete(job: &Job, root: &Path, rel: &str, stamp: &str, report: &mut Report) -
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checksums_tell_contents_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            dir.path().join("a"),
+            dir.path().join("b"),
+            dir.path().join("c"),
+        );
+        fs::write(&a, vec![1u8; 3_000_000]).unwrap();
+        fs::write(&b, vec![1u8; 3_000_000]).unwrap();
+        let mut other = vec![1u8; 3_000_000];
+        other[2_999_999] = 2;
+        fs::write(&c, other).unwrap();
+        assert_eq!(checksum(&a).unwrap(), checksum(&b).unwrap());
+        assert_ne!(checksum(&a).unwrap(), checksum(&c).unwrap());
+    }
+
+    #[test]
+    fn a_copy_that_fails_its_check_never_replaces_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.txt");
+        let dst = dir.path().join("dst.txt");
+        fs::write(&src, "new").unwrap();
+        fs::write(&dst, "old and good").unwrap();
+        let mtime = FileTime::from_unix_time(1000, 0);
+
+        let reject = |_: &Path| Err(io::Error::other("checksum mismatch"));
+        let error = whole_copy(&src, &dst, mtime, &reject).unwrap_err();
+        assert_eq!(error.to_string(), "checksum mismatch");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "old and good");
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "temporary file was left behind: {left:?}");
+
+        let accept = |_: &Path| Ok(());
+        whole_copy(&src, &dst, mtime, &accept).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
     }
 }

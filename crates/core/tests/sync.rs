@@ -30,6 +30,7 @@ impl Fixture {
             propagate_deletes: true,
             archive: ArchivePolicy::default(),
             exclude: vec![],
+            verify: false,
         };
         fs::create_dir(&job.source).unwrap();
         fs::create_dir(&job.destination).unwrap();
@@ -231,6 +232,56 @@ fn delta_rewrites_only_changed_blocks() {
     write(f.src("big.bin"), &data, 4000);
     f.run();
     assert_eq!(fs::read(f.dst("big.bin")).unwrap(), data);
+}
+
+#[test]
+fn verify_checks_every_copy_in_both_copy_modes() {
+    for copy in [CopyMode::WholeFile, CopyMode::Delta] {
+        let mut f = Fixture::new(SyncMode::OneWay);
+        f.job.copy = copy;
+        f.job.verify = true;
+        write(f.src("a.txt"), "first", 1000);
+        write(f.src("b.bin"), vec![7u8; 300_000], 1000);
+        let report = f.run();
+        assert_eq!(report.verified, 2);
+
+        write(f.src("b.bin"), vec![8u8; 300_000], 2000);
+        let report = f.run();
+        assert_eq!(report.verified, 1);
+        assert!(
+            report.summary().contains("1 verified"),
+            "{}",
+            report.summary()
+        );
+        assert_eq!(fs::read(f.dst("b.bin")).unwrap(), vec![8u8; 300_000]);
+        assert_eq!(f.run().verified, 0, "nothing copied, nothing to verify");
+    }
+
+    // Off by default.
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "first", 1000);
+    assert_eq!(f.run().verified, 0);
+}
+
+#[test]
+fn every_copy_is_listed_with_the_version_copied() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "12345", 1000);
+    write(f.dst("b.txt"), "123", 2000);
+    let mut copies: Vec<_> = f
+        .run()
+        .transfers
+        .into_iter()
+        .map(|t| (t.path, t.size, t.mtime_ms))
+        .collect();
+    copies.sort();
+    assert_eq!(
+        copies,
+        vec![
+            ("a.txt".to_string(), 5, 1_000_000),
+            ("b.txt".to_string(), 3, 2_000_000)
+        ]
+    );
 }
 
 #[test]

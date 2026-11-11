@@ -3,8 +3,8 @@
 Syncs files and folders with jobs. Each job goes from a source folder to a
 destination folder, which can be local or on a network share.
 
-This is the starting framework: the sync engine and a command line front end.
-There is no graphical app yet (see [Next steps](#next-steps)).
+There are two front ends over one sync engine: a desktop app with a window
+and tray icon, and a command line tool. They share the same jobs.
 
 ## What a job can do
 
@@ -14,10 +14,40 @@ There is no graphical app yet (see [Next steps](#next-steps)).
 | When it runs | On demand, in **real time** as files change, every N seconds, or on a **cron** schedule |
 | How changed files are copied | **Whole file** replacement, or **delta** (only the blocks that differ are rewritten) |
 | Old revisions | Optionally **archived** when a file is overwritten or deleted, with an optional retention period |
+| Verification | Optionally read each copy back and compare its **checksum** with the source |
 | Deletions | Carried across by default; can be turned off |
 | Exclusions | Glob patterns such as `*.tmp` or `node_modules` |
 
-## Quick start
+## Desktop app
+
+`passivesync-desktop` shows every job with its last result and lets you add,
+edit, run, preview, switch off, and delete jobs. Real-time and scheduled jobs
+run in the background for as long as the app is open.
+
+- **Closing the window keeps it running** in the system tray. Click the tray
+  icon to bring the window back, or right-click it to pause syncing or quit.
+- **Preview** shows what a run would change without changing anything.
+- **Pause syncing** stops real-time and scheduled jobs until you resume.
+  Running a job by hand still works.
+- **Log** on each job shows that job's past runs with every file that failed,
+  and can be filtered to errors only. Logs are kept on disk, so they are
+  still there after a restart.
+- A real-time job that fails shows how many times in a row and when it will
+  try again (see [Failsafes](#how-it-behaves)).
+- **Activity** lists runs across all jobs that changed files or failed since
+  the app started.
+- Starting the app a second time brings the first window forward, so the same
+  jobs never run twice at once.
+
+On Windows, download it as described under [Windows](#windows) and
+double-click `passivesync-desktop.exe`. It needs the WebView2 runtime, which
+is part of Windows 11 and of up-to-date Windows 10.
+
+To build it yourself: `cargo build --release -p passivesync-app`. On Linux
+that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
+`libayatana-appindicator3-dev`, `librsvg2-dev` and `libxdo-dev`.
+
+## Command line quick start
 
 Needs [Rust](https://rustup.rs) 1.80 or later.
 
@@ -38,14 +68,18 @@ passivesync job list
 passivesync sync documents --dry-run   # show what would happen
 passivesync sync documents             # run once now
 passivesync run                        # keep all triggered jobs running
+passivesync log documents --errors     # past runs that had a problem
 ```
+
+Add `--verify` to `job add` to check every copy by checksum.
 
 ### Windows
 
-No install is needed. Every run of the CI workflow builds `passivesync.exe`:
-open the latest run under the repo's **Actions** tab, download
-`passivesync-windows-x64` from its **Artifacts** section, and unzip it. Then
-in PowerShell, from the folder holding the exe:
+No install is needed. Every run of the CI workflow builds both programs: open
+the latest run under the repo's **Actions** tab, download
+`passivesync-windows-x64` from its **Artifacts** section, and unzip it. It
+holds `passivesync-desktop.exe` (the app) and `passivesync.exe` (the command
+line tool). For the command line, in PowerShell from that folder:
 
 ```powershell
 # A one-way backup you run by hand, keeping old revisions
@@ -96,6 +130,8 @@ rescan_secs = 900                # optional: also run on a timer
 # type = "cron"                  # sec min hour day-of-month month day-of-week
 # expression = "0 30 2 * * *"    # 02:30 every night, local time
 
+verify = true                    # check each copy against the source by checksum
+
 [jobs.archive]
 enabled = true
 retention_days = 90              # optional
@@ -138,6 +174,34 @@ for changes. A run starts once things have been quiet for `debounce_ms`.
 Network shares often do not report changes, so set `rescan_secs` on a
 two-way job to a share.
 
+**Failsafes for real-time jobs.** A run that goes wrong can itself change
+files, which would trigger the next run, and so on. Three things stop that:
+
+- After a failed run the job waits before running again: 30 seconds, then
+  double each time, up to 15 minutes. Changes made meanwhile are picked up by
+  the retry. One clean run resets the wait.
+- If a run copies a file that the run before also copied, and the file has
+  not changed in between, the copy is not sticking (for example the
+  destination does not keep file times). That is reported as an error, so the
+  job backs off instead of copying the same file forever.
+- If the folder cannot be watched, for example the source drive is not
+  connected yet, setting up the watch is retried on the same schedule rather
+  than the job stopping until the next restart.
+
+**Checksum verification.** With `verify` on, each copy is read back and its
+BLAKE3 checksum compared with the source. A whole-file copy is checked before
+it replaces the existing file, so a bad copy is never kept. A delta copy is
+checked in place and redone as a whole-file copy if it does not match. If the
+source changed while it was being copied, that is reported and the file is
+copied again on the next run. Verification reads both files in full, so it
+roughly doubles the time a copy takes.
+
+**Logs.** Each job has a log file in a `logs` folder beside the config file,
+one JSON object per line. Runs that changed files, runs that failed, and runs
+started by hand are logged, with a line for every file that failed, was
+skipped, or was in conflict. A failure that only repeats the one before is
+logged once. A log is trimmed when it passes 512 KB.
+
 **Safety checks.** A run refuses to start if the source or destination cannot
 be reached. It also refuses if a side that had files is now empty and deletes
 would be carried across, since that is what an unplugged drive or dropped
@@ -154,26 +218,33 @@ crates/core   passivesync-core: the engine, usable by any front end
   exec.rs       copies, delta copies, deletes
   archive.rs    old revisions and retention
   state.rs      what a two-way job remembers between runs
+  joblog.rs     the per-job log files
   engine.rs     one full run of a job
-  runner.rs     real-time watching and schedules
+  runner.rs     real-time watching, schedules, and the real-time failsafes
 crates/cli    passivesync: the command line front end
+crates/app    passivesync-desktop: the desktop app (Tauri)
+  src/main.rs   commands the window calls, background runner, tray icon
+  ui/           the window's page: plain HTML, CSS and JavaScript, no build step
+  tests/ui.js   browser test of the page against a stand-in backend
 ```
 
 ```sh
 cargo test                                  # engine and config tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
+node crates/app/tests/ui.js                 # needs: npm install --no-save playwright
 ```
 
 ## Next steps
 
 Not built yet:
 
-- A graphical app (tray icon, job editor, run history) on top of `passivesync-core`.
-- Running as a background service that starts with the computer.
+- Starting with the computer, and running as a background service.
+- An installer for the desktop app.
+- Progress while a run is going.
+- A full audit that compares every file on both sides by checksum.
 - Restoring a file from the archive through the app.
 - Cached block checksums, so delta copies need not read the destination.
-- Verifying copies by checksum.
 
 Known limits:
 

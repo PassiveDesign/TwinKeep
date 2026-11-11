@@ -1,14 +1,16 @@
 //! `passivesync`: manage jobs, run one now, or keep them all running.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use passivesync_core::plan::{Action, Side};
+use passivesync_core::runner::Event;
 use passivesync_core::{
-    run_job, runner, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions, SyncMode, Trigger,
+    joblog, run_job, runner, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions, SyncMode,
+    Trigger,
 };
 
 #[derive(Parser)]
@@ -38,6 +40,16 @@ enum Command {
     },
     /// Keep running every enabled real-time and scheduled job until stopped.
     Run,
+    /// Show a job's log, newest first.
+    Log {
+        name: String,
+        /// Only runs that had a problem.
+        #[arg(long)]
+        errors: bool,
+        /// How many entries to show.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -88,6 +100,9 @@ struct AddJob {
     /// Delete archived revisions older than this many days.
     #[arg(long, value_name = "DAYS", requires = "archive")]
     archive_retention_days: Option<u32>,
+    /// Read each copy back and check it against the source by checksum.
+    #[arg(long)]
+    verify: bool,
     /// Do not carry deletions across.
     #[arg(long)]
     keep_deleted: bool,
@@ -122,13 +137,10 @@ fn real_main() -> Result<()> {
     let cli = Cli::parse();
     let config_path = match cli.config {
         Some(path) => std::path::absolute(path)?,
-        None => directories::ProjectDirs::from("", "", "PassiveSync")
-            .ok_or_else(|| anyhow!("cannot find a config folder; pass --config"))?
-            .config_dir()
-            .join("config.toml"),
+        None => passivesync_core::config::default_path()?,
     };
-    // Two-way jobs remember the last run here, beside the config file.
-    let state_dir = config_path.parent().unwrap_or(Path::new(".")).join("state");
+    let state_dir = passivesync_core::config::state_dir(&config_path);
+    let log_dir = joblog::log_dir(&config_path);
     let mut config = Config::load(&config_path)?;
     let find = |config: &Config, name: &str| -> Result<Job> {
         config
@@ -190,6 +202,7 @@ fn real_main() -> Result<()> {
                     return Err(e).with_context(|| format!("removing {}", state.display()));
                 }
             }
+            joblog::clear(&log_dir, &job.name)?;
             println!("Job \"{}\" removed. Its files were left alone.", job.name);
         }
         Command::Sync {
@@ -198,11 +211,19 @@ fn real_main() -> Result<()> {
             force,
         } => {
             let job = find(&config, &name)?;
-            let report = run_job(&job, &state_dir, RunOptions { dry_run, force })?;
+            let result = run_job(&job, &state_dir, RunOptions { dry_run, force });
+            if !dry_run {
+                let outcome = result.as_ref().map_err(|e| format!("{e:#}")).cloned();
+                let (entry, _) = joblog::Entry::from_run(&job.name, &outcome);
+                if let Err(e) = joblog::append(&log_dir, &entry) {
+                    log::warn!("could not write the job log: {e}");
+                }
+            }
+            let report = result?;
             if dry_run {
                 print_plan(&report);
             } else {
-                println!("{}", summary(&report));
+                println!("{}", report.summary());
             }
             print_problems(&report);
             if !report.errors.is_empty() {
@@ -215,22 +236,76 @@ fn real_main() -> Result<()> {
             ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
                 .context("setting the Ctrl-C handler")?;
             log::info!("running; press Ctrl-C to stop");
-            runner::run_all(&config, &state_dir, &stop, &|job, result| match result {
-                Ok(report) => {
-                    if report.changed_anything() || !report.errors.is_empty() {
-                        log::info!("[{}] {}", job.name, summary(report));
-                    } else {
-                        log::debug!("[{}] nothing to do", job.name);
+            // The last entry logged per job, so a failure that keeps
+            // repeating is logged once.
+            let last: Mutex<HashMap<String, joblog::Entry>> = Mutex::default();
+            runner::run_all(&config, &state_dir, &stop, &|event| match event {
+                Event::Started(_) => {}
+                Event::Finished(job, result) => {
+                    match result {
+                        Ok(report) => {
+                            if report.changed_anything() || !report.errors.is_empty() {
+                                log::info!("[{}] {}", job.name, report.summary());
+                            } else {
+                                log::debug!("[{}] nothing to do", job.name);
+                            }
+                            for (path, error) in &report.errors {
+                                log::error!("[{}] {path}: {error}", job.name);
+                            }
+                            for (path, reason) in &report.skipped {
+                                log::warn!("[{}] skipped {path}: {reason}", job.name);
+                            }
+                        }
+                        Err(e) => log::error!("[{}] {e:#}", job.name),
                     }
-                    for (path, error) in &report.errors {
-                        log::error!("[{}] {path}: {error}", job.name);
+                    let outcome = result.as_ref().map_err(|e| format!("{e:#}")).cloned();
+                    let (entry, notable) = joblog::Entry::from_run(&job.name, &outcome);
+                    let mut last = last.lock().unwrap_or_else(|p| p.into_inner());
+                    let repeat = last.get(&job.name).is_some_and(|e| entry.repeats(e));
+                    if notable && !repeat {
+                        if let Err(e) = joblog::append(&log_dir, &entry) {
+                            log::warn!("could not write the job log: {e}");
+                        }
                     }
-                    for (path, reason) in &report.skipped {
-                        log::warn!("[{}] skipped {path}: {reason}", job.name);
-                    }
+                    last.insert(job.name.clone(), entry);
                 }
-                Err(e) => log::error!("[{}] {e:#}", job.name),
+                Event::Retrying {
+                    job,
+                    failures,
+                    after,
+                } => log::warn!(
+                    "[{}] failed {failures} time(s) in a row; trying again in {}s",
+                    job.name,
+                    after.as_secs()
+                ),
             })?;
+        }
+        Command::Log {
+            name,
+            errors,
+            limit,
+        } => {
+            let job = find(&config, &name)?;
+            let entries = joblog::read(&log_dir, &job.name, usize::MAX)?;
+            let shown: Vec<_> = entries
+                .iter()
+                .filter(|e| !errors || !e.ok)
+                .take(limit)
+                .collect();
+            if shown.is_empty() {
+                println!("Nothing logged.");
+            }
+            for entry in shown {
+                println!(
+                    "{}  {}  {}",
+                    entry.at,
+                    if entry.ok { "ok    " } else { "FAILED" },
+                    entry.text
+                );
+                for line in &entry.details {
+                    println!("    {line}");
+                }
+            }
         }
     }
     Ok(())
@@ -271,6 +346,7 @@ impl AddJob {
                 retention_days: self.archive_retention_days,
             },
             exclude: self.exclude,
+            verify: self.verify,
         };
         job.validate()?;
         Ok(job)
@@ -286,50 +362,12 @@ fn describe_trigger(trigger: &Trigger) -> String {
     }
 }
 
-fn summary(report: &Report) -> String {
-    let mut text = format!(
-        "{} created, {} updated, {} deleted, {} archived",
-        report.files_created, report.files_updated, report.files_deleted, report.archived
-    );
-    if report.bytes_copied > 0 {
-        text.push_str(&format!(
-            "; wrote {} of {} bytes",
-            report.bytes_written, report.bytes_copied
-        ));
-    }
-    if !report.conflicts.is_empty() {
-        text.push_str(&format!("; {} conflict(s)", report.conflicts.len()));
-    }
-    if !report.errors.is_empty() {
-        text.push_str(&format!("; {} failed", report.errors.len()));
-    }
-    text
-}
-
 fn print_plan(report: &Report) {
     if report.planned.is_empty() {
         println!("Nothing to do.");
     }
-    let arrow = |to: &Side| match to {
-        Side::Destination => "source -> destination",
-        Side::Source => "destination -> source",
-    };
-    let on = |side: &Side| match side {
-        Side::Source => "source",
-        Side::Destination => "destination",
-    };
     for action in &report.planned {
-        match action {
-            Action::CreateDir { side, path } => {
-                println!("create folder  {path}  (on {})", on(side))
-            }
-            Action::Copy { to, path, conflict } => println!(
-                "copy  {path}  ({}{})",
-                arrow(to),
-                if *conflict { ", conflict" } else { "" }
-            ),
-            Action::Delete { side, path, .. } => println!("delete  {path}  (on {})", on(side)),
-        }
+        println!("{}", action.describe());
     }
 }
 

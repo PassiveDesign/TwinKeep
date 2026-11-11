@@ -31,6 +31,10 @@ pub struct Job {
     pub propagate_deletes: bool,
     #[serde(default)]
     pub archive: ArchivePolicy,
+    /// After each copy, read the copy back and compare its checksum with the
+    /// source. A copy that does not match is reported and never kept.
+    #[serde(default)]
+    pub verify: bool,
     /// Glob patterns, matched against the path relative to the job root,
     /// for files and folders to leave out (for example `*.tmp`, `node_modules`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
