@@ -51,7 +51,16 @@ pub fn relaunch_elevated() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = wide(exe.as_os_str());
     let verb = wide("runas".as_ref());
-    let args = wide(RELAUNCHED_FLAG.as_ref());
+    // Carry this copy's own arguments over, such as starting in the tray.
+    let mut args = RELAUNCHED_FLAG.to_string();
+    for arg in std::env::args()
+        .skip(1)
+        .filter(|arg| arg != RELAUNCHED_FLAG)
+    {
+        args.push(' ');
+        args.push_str(&arg);
+    }
+    let args = wide(args.as_ref());
     // SAFETY: every string is null-terminated and outlives the call.
     let result = unsafe {
         ShellExecuteW(

@@ -43,7 +43,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node crates/app/tests/ui.js
 
-  # A ready-to-run Windows build, downloadable from the run's Artifacts section.
+  # A ready-to-run Windows build and an installer, downloadable from the run's
+  # Artifacts section.
   windows-build:
     runs-on: windows-latest
     steps:
@@ -63,4 +64,17 @@ jobs:
           path: |
             target/release/passivesync.exe
             target/release/passivesync-desktop.exe
+          if-no-files-found: error
+      # The installer: the desktop app, with the command line tool beside it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx --yes @tauri-apps/cli@2 build --bundles nsis --config tauri.installer.conf.json
+        working-directory: crates/app
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      - uses: actions/upload-artifact@v4
+        with:
+          name: passivesync-windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error

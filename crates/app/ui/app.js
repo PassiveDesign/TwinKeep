@@ -369,17 +369,41 @@ function jobCard(view) {
 
 // ------------------------------------------------------------ preferences
 
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+let look = { theme: "system", colourway: "classic" };
+
+/** Colours the page: light or dark (resolving "match the system") and the
+ *  colourway. The choice is remembered so the next start has no flash. */
+function applyLook(theme, colourway) {
+  look = { theme, colourway };
+  const root = document.documentElement;
+  root.dataset.mode = theme === "system" ? (systemDark.matches ? "dark" : "light") : theme;
+  root.dataset.colourway = colourway;
+  try {
+    localStorage.setItem("look", JSON.stringify(look));
+  } catch {
+    // Not remembered: the page is still right once the app answers.
+  }
+}
+systemDark.addEventListener("change", () => applyLook(look.theme, look.colourway));
+try {
+  const saved = JSON.parse(localStorage.getItem("look"));
+  applyLook(saved.theme, saved.colourway);
+} catch {
+  applyLook("system", "classic");
+}
+
 function renderPrefs() {
   const settings = snapshot.settings;
   if (!settings) return;
-  // "system" leaves the attribute off, so the page follows the system.
-  if (settings.theme === "system") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = settings.theme;
+  applyLook(settings.theme, settings.colourway);
 
   const windows = snapshot.platform === "windows";
   $("p-theme").value = settings.theme;
   // Leave the number alone while it is being typed.
   if (document.activeElement !== $("p-parallel")) $("p-parallel").value = settings.max_parallel_jobs;
+  radio("colourway", settings.colourway);
+  $("p-startup").checked = settings.start_at_login;
   $("p-low").checked = settings.low_priority;
   $("p-wake").checked = settings.wake_for_schedules;
   $("p-admin").checked = settings.run_as_admin;
@@ -410,6 +434,8 @@ async function savePrefs() {
   }
   const settings = {
     theme: $("p-theme").value,
+    colourway: radio("colourway"),
+    start_at_login: $("p-startup").checked,
     max_parallel_jobs: parallel,
     low_priority: $("p-low").checked,
     wake_for_schedules: $("p-wake").checked,

@@ -20,7 +20,7 @@ pub mod state;
 pub use config::Config;
 pub use engine::{run_job, Report, RunOptions};
 pub use job::{ArchivePolicy, CopyMode, Job, SyncMode, Trigger};
-pub use settings::{Settings, Theme};
+pub use settings::{Colourway, Settings, Theme};
 
 /// Folder PassiveSync keeps inside a synced root for its own files
 /// (archived revisions). It is never synced.

@@ -26,6 +26,8 @@ are the `[settings]` table of the config file.
 | Preference | What it does |
 | --- | --- |
 | Appearance | Light, dark, or match the system |
+| Colourway | Classic, Forest, Ocean, Ember, Violet or Mono. Each has a light and a dark form |
+| Open PassiveSync at start-up | Starts the app hidden in the tray when you sign in |
 | Jobs running at the same time | When more jobs than this are due, the rest wait. Default 2 |
 | Run jobs at low priority | Syncing gives way to other programs for the processor and the disk |
 | Wake the computer for scheduled jobs | Windows. Wakes the computer from sleep for daily and cron jobs |
@@ -74,6 +76,8 @@ On Windows, download it as described under [Windows](#windows) and
 double-click `passivesync-desktop.exe`. It needs the WebView2 runtime, which
 is part of Windows 11 and of up-to-date Windows 10.
 
+The app is set in Figtree, which is bundled in `crates/app/ui/fonts` under the SIL Open Font License.
+
 To build it yourself: `cargo build --release -p passivesync-app`. On Linux
 that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
 `libayatana-appindicator3-dev`, `librsvg2-dev` and `libxdo-dev`.
@@ -108,11 +112,24 @@ Add `--verify` to `job add` to check every copy by checksum.
 
 ### Windows
 
-No install is needed. Every run of the CI workflow builds both programs: open
-the latest run under the repo's **Actions** tab, download
-`passivesync-windows-x64` from its **Artifacts** section, and unzip it. It
-holds `passivesync-desktop.exe` (the app) and `passivesync.exe` (the command
-line tool). For the command line, in PowerShell from that folder:
+Every run of the CI workflow builds two downloads. Open the latest run under
+the repo's **Actions** tab and look in its **Artifacts** section.
+
+- **`passivesync-windows-installer`** holds `PassiveSync_<version>_x64-setup.exe`.
+  It installs the app for the current user without needing administrator
+  rights, adds a Start menu entry and an uninstaller, and puts the command
+  line tool `passivesync.exe` in the same folder. The installer is not
+  code-signed, so Windows SmartScreen will warn the first time: choose
+  **More info**, then **Run anyway**.
+- **`passivesync-windows-x64`** holds the two programs on their own, to run
+  without installing: `passivesync-desktop.exe` (the app) and
+  `passivesync.exe` (the command line tool).
+
+To build the installer yourself on Windows, from `crates/app`:
+`cargo build --release -p passivesync` then
+`npx @tauri-apps/cli@2 build --bundles nsis --config tauri.installer.conf.json`.
+
+For the command line, in PowerShell from the folder holding `passivesync.exe`:
 
 ```powershell
 # A one-way backup you run by hand, keeping old revisions
@@ -145,6 +162,8 @@ writes it, and it can be edited by hand:
 ```toml
 [settings]                       # optional, these are the defaults
 theme = "system"                 # or "light", "dark"
+colourway = "classic"            # or "forest", "ocean", "ember", "violet", "mono"
+start_at_login = false           # open the desktop app when you sign in
 max_parallel_jobs = 2            # 1 to 16
 low_priority = false
 wake_for_schedules = false       # Windows only
@@ -307,7 +326,7 @@ node crates/app/tests/ui.js                 # needs: npm install --no-save playw
 Not built yet:
 
 - Starting with the computer, and running as a background service.
-- An installer for the desktop app.
+- Code-signing the installer, and publishing it as a GitHub release.
 - Progress while a run is going.
 - A full audit that compares every file on both sides by checksum.
 - Restoring a file from the archive through the app.
