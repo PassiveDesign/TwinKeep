@@ -11,13 +11,16 @@ pub mod exec;
 pub mod job;
 pub mod joblog;
 pub mod plan;
+pub mod platform;
 pub mod runner;
 pub mod scan;
+pub mod settings;
 pub mod state;
 
 pub use config::Config;
 pub use engine::{run_job, Report, RunOptions};
 pub use job::{ArchivePolicy, CopyMode, Job, SyncMode, Trigger};
+pub use settings::{Settings, Theme};
 
 /// Folder PassiveSync keeps inside a synced root for its own files
 /// (archived revisions). It is never synced.

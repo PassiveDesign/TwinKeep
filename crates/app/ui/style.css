@@ -14,8 +14,10 @@
   --warn-text: #6b4e00;
   --chip: #eef1f5;
 }
+/* Dark colours: when the system is dark and the theme is not forced light,
+   or when the theme is forced dark. Keep the two blocks the same. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #15171c;
     --surface: #1e2128;
     --text: #e7e9ee;
@@ -31,6 +33,23 @@
     --chip: #2a2e37;
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #15171c;
+  --surface: #1e2128;
+  --text: #e7e9ee;
+  --muted: #9aa3b2;
+  --line: #2f343e;
+  --accent: #5b8def;
+  --accent-text: #0b1220;
+  --good: #4ade80;
+  --bad: #f87171;
+  --bad-bg: #3a1c1c;
+  --warn-bg: #3a2f10;
+  --warn-text: #f5d98a;
+  --chip: #2a2e37;
+}
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
@@ -163,3 +182,14 @@ input.num { width: 76px; }
   .bar { flex-wrap: wrap; gap: 10px; }
   .job-actions { margin-left: 0; width: 100%; }
 }
+
+.prefs { display: grid; gap: 12px; max-width: 680px; }
+.pref {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; display: grid; gap: 6px; justify-items: start;
+}
+.pref select { width: auto; min-width: 200px; }
+.pref .check { display: flex; gap: 8px; align-items: flex-start; }
+.pref .check > input { margin-top: 3px; }
+.pref.off > .check { opacity: .55; }
+.unsupported { color: var(--warn-text); background: var(--warn-bg); padding: 2px 8px; border-radius: 4px; }

@@ -21,7 +21,8 @@ const mock = () => {
         trigger: { type: 'interval', every_secs: 300 }, copy: 'whole-file', propagate_deletes: false, archive: { enabled: false }, verify: false },
       running: false, retry: { failures: 3, at: '15:02:00' }, last: { at: '2026-11-11 15:00:00', job: 'Photos', ok: false, text: 'the source is empty, so the backup would delete everything in the destination. Check the source is connected, or run with force to go ahead', details: [] } },
   ];
-  const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\config.toml', load_error: null };
+  const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\config.toml', load_error: null,
+    settings: { theme: 'system', max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
   window.calls = []; let onChanged = () => {};
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => {
@@ -43,6 +44,10 @@ const mock = () => {
       }
       if (cmd === 'delete_job') state.jobs = state.jobs.filter(j => j.job.name !== args.name);
       if (cmd === 'set_paused') state.paused = args.paused;
+      if (cmd === 'save_settings') {
+        if (args.settings.max_parallel_jobs === 13) throw 'unlucky';
+        state.settings = args.settings;
+      }
       if (cmd === 'set_enabled') state.jobs.find(j => j.job.name === args.name).job.enabled = args.enabled;
       setTimeout(onChanged, 0);
     } },
@@ -126,10 +131,51 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('#confirm-ok');
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 3);
     assert(true, 'delete asks then removes');
+    // preferences
+    await page.click('#tab-prefs');
+    assert(await page.inputValue('#p-parallel') === '2' && await page.isEnabled('#p-wake') && await page.isEnabled('#p-admin'), 'preferences show saved values, all available on Windows');
+    await page.selectOption('#p-theme', 'dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert(darkBg === 'rgb(21, 23, 28)', 'dark theme applies on a light system: ' + darkBg);
+    await page.fill('#p-parallel', '4'); await page.locator('#p-parallel').blur();
+    await page.check('#p-low'); await page.check('#p-wake'); await page.check('#p-admin');
+    await page.waitForSelector('#p-admin-restart:not([hidden])');
+    let prefs = await page.evaluate(() => window.calls.filter(c => c[0] === 'save_settings').pop()[1].settings);
+    assert(JSON.stringify(prefs) === JSON.stringify({ theme: 'dark', max_parallel_jobs: 4, low_priority: true, wake_for_schedules: true, run_as_admin: true }), 'every preference is saved: ' + JSON.stringify(prefs));
+    assert((await page.innerText('#p-admin-state')).includes('not running as administrator yet'), 'admin state explained');
+    await shot(page, `preferences`);
+    await page.click('#p-admin-restart');
+    assert(await page.evaluate(() => window.calls.some(c => c[0] === 'restart_as_admin')), 'restart as administrator is offered');
+    await page.fill('#p-parallel', '0'); await page.locator('#p-parallel').blur();
+    assert((await page.innerText('#prefs-error')).includes('1 to 16'), 'bad number is refused');
+    await page.fill('#p-parallel', '13'); await page.locator('#p-parallel').blur();
+    await page.waitForFunction(() => document.getElementById('prefs-error').textContent === 'unlucky');
+    await page.waitForFunction(() => document.getElementById('p-parallel').value === '4');
+    assert(true, 'a save the app rejects is shown and the control goes back');
+    await page.selectOption('#p-theme', 'light');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await page.selectOption('#p-theme', 'system');
+    await page.waitForFunction(() => !('theme' in document.documentElement.dataset));
+    assert(true, 'theme can go back to following the system');
+
     await page.click('#tab-activity');
     await shot(page, `activity`);
     assert(await page.locator('#activity li').count() >= 3, 'activity listed');
     assert(errors.length === 0, 'no page errors ' + errors);
+    await page.close();
+  }
+  // forced light on a dark system, and Windows-only options elsewhere
+  {
+    const page = await browser.newPage({ viewport: { width: 980, height: 700 }, colorScheme: 'dark' });
+    await page.addInitScript(() => { window.mockPlatform = 'linux'; });
+    await page.addInitScript(mock); await page.goto('file://' + path.join(ui, 'index.html')); await page.waitForSelector('.job');
+    await page.click('#tab-prefs');
+    await page.selectOption('#p-theme', 'light');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert(bg === 'rgb(245, 246, 248)', 'light theme applies on a dark system: ' + bg);
+    assert(await page.isDisabled('#p-wake') && await page.isDisabled('#p-admin') && await page.isVisible('#p-wake-unsupported'), 'Windows-only preferences are disabled and say why elsewhere');
     await page.close();
   }
   // narrow window

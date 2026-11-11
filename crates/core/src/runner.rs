@@ -35,9 +35,14 @@ use crate::config::Config;
 use crate::engine::{run_job, Report, RunOptions};
 use crate::exec::Transfer;
 use crate::job::{Job, SyncMode, Trigger};
+use crate::platform::{KeepAwake, WakeTimer};
 use crate::scan::is_internal;
 
 const TICK: Duration = Duration::from_millis(200);
+
+/// How long before a scheduled run the computer is woken, to give disks and
+/// the network time to come back.
+const WAKE_LEAD: Duration = Duration::from_secs(60);
 
 /// Most stuck files named in one run's errors.
 const STUCK_NAMED: usize = 10;
@@ -135,7 +140,8 @@ pub fn run_all_with(
                         interval(Duration::from_secs(*every_secs), stop, &run)
                     }
                     Trigger::Cron { expression } => {
-                        if let Err(e) = cron(expression, stop, &run) {
+                        let wake = config.settings.wake_for_schedules;
+                        if let Err(e) = cron(job, expression, wake, stop, &run) {
                             on_event(Event::Finished(job, &Err(e)));
                         }
                     }
@@ -245,19 +251,44 @@ fn interval(every: Duration, stop: &AtomicBool, run: Run) {
     }
 }
 
-fn cron(expression: &str, stop: &AtomicBool, run: Run) -> Result<()> {
+/// Runs the job at each time on its schedule. With `wake` on, the computer
+/// is asked to wake from sleep shortly before each time, and is kept awake
+/// until that run ends.
+fn cron(job: &Job, expression: &str, wake: bool, stop: &AtomicBool, run: Run) -> Result<()> {
     let schedule = cron::Schedule::from_str(expression)
         .with_context(|| format!("bad cron expression \"{expression}\""))?;
+    let mut warned = false;
     while !stopped(stop) {
         let Some(next) = schedule.upcoming(Local).next() else {
             return Ok(()); // The schedule has no more times.
         };
+        // Held until the run starts. Dropping it cancels the wake.
+        let _timer = if wake {
+            let at = std::time::SystemTime::from(next)
+                .checked_sub(WAKE_LEAD)
+                .unwrap_or_else(std::time::SystemTime::now);
+            match WakeTimer::at(at) {
+                Ok(timer) => Some(timer),
+                Err(e) => {
+                    if !warned {
+                        log::warn!("[{}] cannot wake the computer for this job: {e}", job.name);
+                        warned = true;
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        // The clock is checked each tick, so a run that came due while the
+        // computer slept starts as soon as it wakes.
         while Local::now() < next {
             if stopped(stop) {
                 return Ok(());
             }
             thread::sleep(TICK);
         }
+        let _awake = if wake { KeepAwake::enter().ok() } else { None };
         run(&[]);
     }
     Ok(())

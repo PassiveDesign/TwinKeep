@@ -44,7 +44,10 @@ fn with_runner(
     during: impl FnOnce(&dyn Fn() -> Vec<Seen>),
 ) -> Vec<Seen> {
     let state = job.source.parent().unwrap().join("state");
-    let config = Config { jobs: vec![job] };
+    let config = Config {
+        jobs: vec![job],
+        ..Default::default()
+    };
     let stop = AtomicBool::new(false);
     let seen: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
     let record = |event: Event| {
