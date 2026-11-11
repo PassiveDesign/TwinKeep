@@ -227,6 +227,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn waking_is_refused_with_a_reason_off_windows() {
+        let refused = WakeTimer::at(SystemTime::now())
+            .err()
+            .expect("no wake timers here");
+        assert!(refused.to_string().contains("only supported on Windows"));
+        assert!(KeepAwake::enter().is_err());
+    }
+
+    #[test]
     #[cfg(windows)]
     fn windows_can_set_a_wake_timer_and_hold_the_system_awake() {
         let hour = std::time::Duration::from_secs(3600);
