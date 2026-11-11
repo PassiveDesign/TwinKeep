@@ -19,6 +19,17 @@ pub struct Config {
     pub jobs: Vec<Job>,
 }
 
+/// What `Config::import_jobs` did.
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Import {
+    /// Names of the jobs added, as they are now called.
+    pub added: Vec<String>,
+    /// Jobs added under a new name because theirs was taken: (old, new).
+    pub renamed: Vec<(String, String)>,
+    /// Jobs passed over because the same job was already here.
+    pub unchanged: usize,
+}
+
 /// The per-user config file every front end shares, so jobs added in one
 /// show up in the others.
 pub fn default_path() -> Result<PathBuf> {
@@ -69,6 +80,63 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// Writes the jobs alone to `path`, in the same format as the config
+    /// file, to carry them to another computer or keep as a backup.
+    pub fn export_jobs(&self, path: &Path) -> Result<()> {
+        let jobs = Config {
+            settings: Settings::default(),
+            jobs: self.jobs.clone(),
+        };
+        let text = toml::to_string_pretty(&jobs)?;
+        fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// Adds the jobs in the file at `path`, which may be an export or a
+    /// whole config file. Preferences in the file are ignored.
+    ///
+    /// A job the same as one already here is passed over. One that shares a
+    /// name with a different job is added under a new name. Added jobs are
+    /// turned off, so nothing runs before the folders have been checked on
+    /// this computer. Nothing is added if any job in the file is not valid.
+    pub fn import_jobs(&mut self, path: &Path) -> Result<Import> {
+        let text =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let file: Config = toml::from_str(&text)
+            .with_context(|| format!("{} is not a PassiveSync jobs file", path.display()))?;
+        file.validate()?;
+
+        let mut import = Import::default();
+        let mut jobs = self.jobs.clone();
+        for mut job in file.jobs {
+            let same = |other: &Job| {
+                Job {
+                    enabled: job.enabled,
+                    ..other.clone()
+                } == job
+            };
+            if jobs.iter().any(same) {
+                import.unchanged += 1;
+                continue;
+            }
+            let taken = |name: &str| jobs.iter().any(|j| j.name.eq_ignore_ascii_case(name));
+            if taken(&job.name) {
+                let original = job.name.clone();
+                let mut n = 2;
+                while taken(&format!("{original} {n}")) {
+                    n += 1;
+                }
+                job.name = format!("{original} {n}");
+                import.renamed.push((original, job.name.clone()));
+            }
+            job.enabled = false;
+            import.added.push(job.name.clone());
+            jobs.push(job);
+        }
+        self.jobs = jobs;
+        self.validate()?;
+        Ok(import)
     }
 
     pub fn job(&self, name: &str) -> Option<&Job> {

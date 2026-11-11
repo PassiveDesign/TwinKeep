@@ -16,11 +16,14 @@
   </nav>
   <div class="bar-actions">
     <button id="pause" class="ghost" aria-pressed="false">Pause syncing</button>
+    <button id="import-jobs" class="ghost" title="Add jobs from a file exported earlier">Import</button>
+    <button id="export-jobs" class="ghost" title="Save every job to a file">Export</button>
     <button id="new-job" class="primary">New job</button>
   </div>
 </header>
 
 <div id="banner-error" class="banner bad" role="alert" hidden></div>
+<div id="banner-info" class="banner info" role="status" hidden></div>
 <div id="banner-admin" class="banner warn" hidden></div>
 <div id="banner-paused" class="banner warn" hidden>
   Syncing is paused. Real-time and scheduled jobs will not run until you resume. You can still run a job by hand.
@@ -33,6 +36,16 @@
     <p>A job syncs one folder to another, as a one-way backup or a two-way sync.</p>
     <button class="primary" id="new-job-empty">Create your first job</button>
   </div>
+  <section id="log" class="logpanel" aria-labelledby="log-title" hidden>
+    <div class="log-head">
+      <h2 id="log-title">Log</h2>
+      <span id="log-note" class="muted"></span>
+      <label class="check"><input type="checkbox" id="log-errors"> <span>Errors only</span></label>
+      <button type="button" class="ghost" id="log-clear">Clear log</button>
+    </div>
+    <ul id="log-list" class="activity log-list"></ul>
+    <p class="muted log-path">Saved in <code id="log-path"></code></p>
+  </section>
 </main>
 
 <main id="view-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>
@@ -204,20 +217,6 @@
   <div class="dialog-actions">
     <button type="button" class="ghost" data-close>Close</button>
     <button type="button" class="primary" id="preview-run">Run now</button>
-  </div>
-</dialog>
-
-<dialog id="log">
-  <div class="log-head">
-    <h2 id="log-title">Log</h2>
-    <label class="check"><input type="checkbox" id="log-errors"> <span>Errors only</span></label>
-  </div>
-  <p id="log-note" class="muted"></p>
-  <ul id="log-list" class="activity log-list"></ul>
-  <p class="muted log-path">Saved in <code id="log-path"></code></p>
-  <div class="dialog-actions">
-    <button type="button" class="ghost" id="log-clear">Clear log</button>
-    <button type="button" class="primary" data-close>Close</button>
   </div>
 </dialog>
 

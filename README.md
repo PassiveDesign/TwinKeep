@@ -33,20 +33,38 @@ are the `[settings]` table of the config file.
 
 ## Desktop app
 
-`passivesync-desktop` shows every job with its last result and lets you add,
-edit, run, preview, switch off, and delete jobs. Real-time and scheduled jobs
-run in the background for as long as the app is open.
+`passivesync-desktop` lists every job and lets you add, edit, run, preview,
+switch off, and delete jobs. Real-time and scheduled jobs run in the
+background for as long as the app is open.
 
+Each job in the list shows:
+
+- **Its status in words** under the name: up to date and what it is waiting
+  for, running, turned off, paused, or what went wrong. A real-time job that
+  fails says how many times in a row and when it will try again (see
+  [Failsafes](#how-it-behaves)).
+- **Last run**: how long ago, how many files and folders it changed, and how
+  many errors it had. This is read from the job's log, so it is there after a
+  restart.
+- **Folder**: the size of the source folder and how many files and folders
+  are in it, counting only what the job syncs. It is measured in the
+  background when the app starts and after a run changes something.
+
+Around the list:
+
+- **The log panel** at the bottom shows the past runs of the selected job,
+  with every file that failed, and can be filtered to errors only. Click a
+  job to select it. Logs are kept on disk, so they survive a restart.
+- **Export** saves every job to a file, and **Import** adds the jobs from
+  such a file (or from another computer's `config.toml`). Imported jobs
+  arrive turned off so you can check their folders first. A job that is
+  already there is left alone, and one that shares a name with a different
+  job is added under a new name. Preferences are not exported.
 - **Closing the window keeps it running** in the system tray. Click the tray
   icon to bring the window back, or right-click it to pause syncing or quit.
 - **Preview** shows what a run would change without changing anything.
 - **Pause syncing** stops real-time and scheduled jobs until you resume.
   Running a job by hand still works.
-- **Log** on each job shows that job's past runs with every file that failed,
-  and can be filtered to errors only. Logs are kept on disk, so they are
-  still there after a restart.
-- A real-time job that fails shows how many times in a row and when it will
-  try again (see [Failsafes](#how-it-behaves)).
 - **Activity** lists runs across all jobs that changed files or failed since
   the app started.
 - Starting the app a second time brings the first window forward, so the same
@@ -82,6 +100,8 @@ passivesync sync documents --dry-run   # show what would happen
 passivesync sync documents             # run once now
 passivesync run                        # keep all triggered jobs running
 passivesync log documents --errors     # past runs that had a problem
+passivesync job export jobs.toml       # save every job to a file
+passivesync job import jobs.toml       # add the jobs from a file, turned off
 ```
 
 Add `--verify` to `job add` to check every copy by checksum.

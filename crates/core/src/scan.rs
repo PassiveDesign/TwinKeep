@@ -95,3 +95,84 @@ pub fn scan(root: &Path, excludes: &GlobSet) -> Result<Tree> {
     }
     Ok(tree)
 }
+
+/// How big a folder is.
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderStats {
+    /// Total size of the files, in bytes.
+    pub bytes: u64,
+    pub files: u64,
+    pub folders: u64,
+    /// Files and folders that could not be read, and so are not counted.
+    pub unreadable: u64,
+}
+
+/// Measures what a job would sync under `root`: excluded and internal paths
+/// are left out, as are symlinks. Unlike `scan`, anything that cannot be
+/// read is counted and passed over, since a rough figure beats none. Only a
+/// root that cannot be read at all is an error.
+pub fn measure(root: &Path, excludes: &GlobSet) -> Result<FolderStats> {
+    std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
+    let mut stats = FolderStats::default();
+    let walker = WalkDir::new(root)
+        .min_depth(1)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let rel = e.path().strip_prefix(root).unwrap_or(e.path());
+            !is_internal(rel) && !excludes.is_match(rel)
+        });
+    for item in walker {
+        let Ok(item) = item else {
+            stats.unreadable += 1;
+            continue;
+        };
+        if item.file_type().is_symlink() {
+            continue;
+        }
+        match item.metadata() {
+            Ok(meta) if meta.is_dir() => stats.folders += 1,
+            Ok(meta) if meta.is_file() => {
+                stats.files += 1;
+                stats.bytes += meta.len();
+            }
+            Ok(_) => {}
+            Err(_) => stats.unreadable += 1,
+        }
+    }
+    Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use globset::{Glob, GlobSetBuilder};
+    use std::fs;
+
+    #[test]
+    fn measure_counts_what_a_job_would_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::create_dir_all(root.join(crate::INTERNAL_DIR).join("archive")).unwrap();
+        fs::write(root.join("one.txt"), b"12345").unwrap();
+        fs::write(root.join("a/b/two.txt"), b"123").unwrap();
+        fs::write(root.join("a/skip.tmp"), b"1234567").unwrap();
+        fs::write(root.join(crate::INTERNAL_DIR).join("archive/old"), b"1").unwrap();
+
+        let mut excludes = GlobSetBuilder::new();
+        excludes.add(Glob::new("*.tmp").unwrap());
+        let stats = measure(root, &excludes.build().unwrap()).unwrap();
+        assert_eq!(
+            stats,
+            FolderStats {
+                bytes: 8,
+                files: 2,
+                folders: 2,
+                unreadable: 0
+            }
+        );
+
+        assert!(measure(&root.join("missing"), &GlobSet::empty()).is_err());
+    }
+}
