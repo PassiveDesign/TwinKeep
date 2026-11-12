@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// Colours of the desktop app.
     pub theme: Theme,
+    /// Colour scheme of the desktop app. Each has a light and a dark form.
+    pub colourway: Colourway,
+    /// Open the desktop app, hidden in the tray, when the user signs in.
+    pub start_at_login: bool,
     /// How many jobs may run at the same time. The rest wait their turn.
     pub max_parallel_jobs: u32,
     /// Run jobs at low CPU and disk priority, so syncing gives way to
@@ -26,6 +30,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: Theme::System,
+            colourway: Colourway::Classic,
+            start_at_login: false,
             max_parallel_jobs: 2,
             low_priority: false,
             wake_for_schedules: false,
@@ -42,6 +48,24 @@ pub enum Theme {
     System,
     Light,
     Dark,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Colourway {
+    /// Blue on cool grey.
+    #[default]
+    Classic,
+    /// Green.
+    Forest,
+    /// Teal.
+    Ocean,
+    /// Warm orange.
+    Ember,
+    /// Purple.
+    Violet,
+    /// Black, white and grey only.
+    Mono,
 }
 
 /// The most jobs that may be allowed to run at once.

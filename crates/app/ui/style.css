@@ -1,60 +1,56 @@
+@font-face {
+  font-family: "Figtree";
+  src: url("fonts/Figtree-Variable.woff2") format("woff2");
+  font-weight: 300 900; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("fonts/Figtree-VariableItalic.woff2") format("woff2");
+  font-weight: 300 900; font-style: italic; font-display: swap;
+}
+
+/* Colours. The page sets data-mode (light or dark, after resolving "match
+   the system") and data-colourway on the root element. Each colourway has
+   a light and a dark form. The signal colours below are shared by all. */
 :root {
-  color-scheme: light dark;
-  --bg: #f5f6f8;
-  --surface: #ffffff;
-  --text: #1a1d23;
-  --muted: #5b6472;
-  --line: #dde1e7;
-  --accent: #2563eb;
-  --accent-text: #ffffff;
-  --good: #15803d;
-  --bad: #b91c1c;
-  --bad-bg: #fdecec;
-  --warn-bg: #fff4d6;
-  --warn-text: #6b4e00;
-  --chip: #eef1f5;
+  color-scheme: light;
+  --good: #15803d; --bad: #b91c1c; --bad-bg: #fdecec; --warn-bg: #fff4d6; --warn-text: #6b4e00;
 }
-/* Dark colours: when the system is dark and the theme is not forced light,
-   or when the theme is forced dark. Keep the two blocks the same. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #15171c;
-    --surface: #1e2128;
-    --text: #e7e9ee;
-    --muted: #9aa3b2;
-    --line: #2f343e;
-    --accent: #5b8def;
-    --accent-text: #0b1220;
-    --good: #4ade80;
-    --bad: #f87171;
-    --bad-bg: #3a1c1c;
-    --warn-bg: #3a2f10;
-    --warn-text: #f5d98a;
-    --chip: #2a2e37;
-  }
-}
-:root[data-theme="dark"] {
+:root[data-mode="dark"] {
   color-scheme: dark;
-  --bg: #15171c;
-  --surface: #1e2128;
-  --text: #e7e9ee;
-  --muted: #9aa3b2;
-  --line: #2f343e;
-  --accent: #5b8def;
-  --accent-text: #0b1220;
-  --good: #4ade80;
-  --bad: #f87171;
-  --bad-bg: #3a1c1c;
-  --warn-bg: #3a2f10;
-  --warn-text: #f5d98a;
-  --chip: #2a2e37;
+  --good: #4ade80; --bad: #f87171; --bad-bg: #3a1c1c; --warn-bg: #3a2f10; --warn-text: #f5d98a;
 }
-:root[data-theme="light"] { color-scheme: light; }
+:root { --bg: #f5f6f8; --surface: #ffffff; --text: #1a1d23; --muted: #5b6472; --line: #dde1e7; --accent: #2563eb; --accent-text: #ffffff; --chip: #eef1f5; }
+:root[data-mode="dark"] { --bg: #15171c; --surface: #1e2128; --text: #e7e9ee; --muted: #9aa3b2; --line: #2f343e; --accent: #5b8def; --accent-text: #0b1220; --chip: #2a2e37; }
+:root[data-colourway="forest"] { --bg: #f3f6f1; --surface: #ffffff; --text: #1b231d; --muted: #56645a; --line: #d9e2d8; --accent: #2a7448; --accent-text: #ffffff; --chip: #e9f0e8; }
+:root[data-colourway="forest"][data-mode="dark"] { --bg: #131a15; --surface: #1b241e; --text: #e4ece5; --muted: #95a79a; --line: #2b382f; --accent: #6cc48a; --accent-text: #0c1a11; --chip: #25322a; }
+:root[data-colourway="ocean"] { --bg: #f1f6f6; --surface: #ffffff; --text: #14201f; --muted: #52635f; --line: #d6e3e1; --accent: #0f766e; --accent-text: #ffffff; --chip: #e6efee; }
+:root[data-colourway="ocean"][data-mode="dark"] { --bg: #101a1a; --surface: #182424; --text: #e2eeec; --muted: #93a8a5; --line: #283a39; --accent: #4fd1c5; --accent-text: #06201d; --chip: #223231; }
+:root[data-colourway="ember"] { --bg: #f8f4f0; --surface: #ffffff; --text: #261c16; --muted: #6b5a4e; --line: #e8ddd3; --accent: #c2410c; --accent-text: #ffffff; --chip: #f3eae2; }
+:root[data-colourway="ember"][data-mode="dark"] { --bg: #1b1512; --surface: #251d19; --text: #f0e6df; --muted: #b09c8e; --line: #3a2e27; --accent: #f59e5b; --accent-text: #2a1405; --chip: #32271f; }
+:root[data-colourway="violet"] { --bg: #f6f4fa; --surface: #ffffff; --text: #1f1a2b; --muted: #5f5873; --line: #e2ddec; --accent: #6d3fd6; --accent-text: #ffffff; --chip: #eeeaf6; }
+:root[data-colourway="violet"][data-mode="dark"] { --bg: #17141f; --surface: #201c2b; --text: #e9e5f3; --muted: #a39cb8; --line: #332d44; --accent: #a78bfa; --accent-text: #160d2e; --chip: #2b2539; }
+:root[data-colourway="mono"] { --bg: #f4f4f4; --surface: #ffffff; --text: #1c1c1c; --muted: #5e5e5e; --line: #dedede; --accent: #2b2b2b; --accent-text: #ffffff; --chip: #ececec; }
+:root[data-colourway="mono"][data-mode="dark"] { --bg: #141414; --surface: #1e1e1e; --text: #ebebeb; --muted: #a0a0a0; --line: #333333; --accent: #e6e6e6; --accent-text: #141414; --chip: #2a2a2a; }
+
+/* The swatches in Preferences show each colourway in the current mode. */
+.swatch[data-way="classic"] { --a: #2563eb; --b: #f5f6f8; }
+:root[data-mode="dark"] .swatch[data-way="classic"] { --a: #5b8def; --b: #15171c; }
+.swatch[data-way="forest"] { --a: #2a7448; --b: #f3f6f1; }
+:root[data-mode="dark"] .swatch[data-way="forest"] { --a: #6cc48a; --b: #131a15; }
+.swatch[data-way="ocean"] { --a: #0f766e; --b: #f1f6f6; }
+:root[data-mode="dark"] .swatch[data-way="ocean"] { --a: #4fd1c5; --b: #101a1a; }
+.swatch[data-way="ember"] { --a: #c2410c; --b: #f8f4f0; }
+:root[data-mode="dark"] .swatch[data-way="ember"] { --a: #f59e5b; --b: #1b1512; }
+.swatch[data-way="violet"] { --a: #6d3fd6; --b: #f6f4fa; }
+:root[data-mode="dark"] .swatch[data-way="violet"] { --a: #a78bfa; --b: #17141f; }
+.swatch[data-way="mono"] { --a: #2b2b2b; --b: #f4f4f4; }
+:root[data-mode="dark"] .swatch[data-way="mono"] { --a: #e6e6e6; --b: #141414; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
   margin: 0;
-  font: 14px/1.45 system-ui, "Segoe UI", sans-serif;
+  font: 500 14px/1.45 "Figtree", system-ui, "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
   display: flex;
@@ -68,7 +64,7 @@ small, .muted { color: var(--muted); }
 small { display: block; font-size: 12px; font-weight: 400; }
 code, .path, .plan { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
 
-button, input, select, textarea { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; accent-color: var(--accent); }
 button {
   border: 1px solid var(--line);
   background: var(--surface);
@@ -223,3 +219,12 @@ input.num { width: 76px; }
 .pref .check > input { margin-top: 3px; }
 .pref.off > .check { opacity: .55; }
 .unsupported { color: var(--warn-text); background: var(--warn-bg); padding: 2px 8px; border-radius: 4px; }
+
+.ways { border: 0; padding: 0; margin: 6px 0 0; display: flex; gap: 8px; flex-wrap: wrap; }
+.ways legend { padding: 0; margin-bottom: 6px; font-weight: 700; }
+.way { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 6px; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
+.way:hover { border-color: var(--muted); }
+.way input { position: absolute; opacity: 0; pointer-events: none; }
+.way:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.way:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.swatch { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); background: linear-gradient(135deg, var(--a) 50%, var(--b) 50%); }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use passivesync_core::{Config, CopyMode, Settings, SyncMode, Theme, Trigger};
+use passivesync_core::{Colourway, Config, CopyMode, Settings, SyncMode, Theme, Trigger};
 
 fn abs(rel: &str) -> String {
     // Absolute on every platform, and safe inside a TOML basic string.
@@ -142,7 +142,7 @@ fn settings_default_when_absent_and_stay_out_of_the_file() {
 #[test]
 fn settings_parse_and_survive_a_save() {
     let text = format!(
-        "[settings]\ntheme = \"dark\"\nmax_parallel_jobs = 4\nlow_priority = true\n\
+        "[settings]\ntheme = \"dark\"\ncolourway = \"forest\"\nstart_at_login = true\nmax_parallel_jobs = 4\nlow_priority = true\n\
          wake_for_schedules = true\nrun_as_admin = true\n\n{}",
         job("")
     );
@@ -151,6 +151,8 @@ fn settings_parse_and_survive_a_save() {
         config.settings,
         Settings {
             theme: Theme::Dark,
+            colourway: Colourway::Forest,
+            start_at_login: true,
             max_parallel_jobs: 4,
             low_priority: true,
             wake_for_schedules: true,
@@ -166,6 +168,8 @@ fn settings_parse_and_survive_a_save() {
     let partial = parse(&format!("[settings]\nlow_priority = true\n\n{}", job(""))).unwrap();
     assert!(partial.settings.low_priority);
     assert_eq!(partial.settings.max_parallel_jobs, 2);
+    assert_eq!(partial.settings.colourway, Colourway::Classic);
+    assert!(parse("[settings]\ncolourway = \"beige\"\n").is_err());
 }
 
 #[test]

@@ -26,6 +26,11 @@ use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+/// Passed when the app is opened at sign-in, so it starts in the tray
+/// without putting its window in the way.
+const MINIMIZED_FLAG: &str = "--minimized";
 
 /// How many past runs the Activity view keeps.
 const ACTIVITY_LIMIT: usize = 200;
@@ -464,6 +469,21 @@ fn preview(app: Shared, name: String) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Makes the system's "open at sign-in" entry match the preference. Turning
+/// it on again rewrites the entry, which repairs it if the app has moved.
+fn apply_autostart(handle: &AppHandle, enabled: bool) -> Result<(), String> {
+    let autostart = handle.autolaunch();
+    let result = if enabled {
+        autostart.enable()
+    } else if autostart.is_enabled().unwrap_or(true) {
+        autostart.disable()
+    } else {
+        Ok(())
+    };
+    result
+        .map_err(|error| format!("Could not change whether PassiveSync opens at start-up: {error}"))
+}
+
 fn apply_theme(handle: &AppHandle, theme: Theme) {
     if let Some(window) = handle.get_webview_window("main") {
         // `None` follows the operating system. This colours the title bar;
@@ -485,6 +505,14 @@ fn save_settings(handle: AppHandle, app: Shared, settings: Settings) -> Result<(
         if let Err(error) = app.save(&inner) {
             inner.config.settings = before;
             return Err(error);
+        }
+        if before.start_at_login != settings.start_at_login {
+            if let Err(error) = apply_autostart(&handle, settings.start_at_login) {
+                // Keep the preference honest about what the system will do.
+                inner.config.settings.start_at_login = before.start_at_login;
+                let _ = app.save(&inner);
+                return Err(error);
+            }
         }
     }
     engine::configure(&settings);
@@ -663,6 +691,8 @@ fn main() {
     }
 
     let theme = inner.config.settings.theme;
+    let start_at_login = inner.config.settings.start_at_login;
+    let minimized = std::env::args().any(|arg| arg == MINIMIZED_FLAG);
     let app = Arc::new(App {
         admin_notice,
         measure_tx: Mutex::new(None),
@@ -679,6 +709,10 @@ fn main() {
             show_window(handle)
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![MINIMIZED_FLAG]),
+        ))
         .manage(app)
         .invoke_handler(tauri::generate_handler![
             snapshot,
@@ -706,6 +740,16 @@ fn main() {
             };
             app.manage(HasTray(has_tray));
             apply_theme(handle, theme);
+            // The preference is the truth: put the system entry in step with
+            // it, in case the config file was edited or the app was moved.
+            if let Err(error) = apply_autostart(handle, start_at_login) {
+                log::warn!("{error}");
+            }
+            // The window starts hidden. Opened at sign-in it stays in the
+            // tray, unless there is no tray to bring it back from.
+            if !(minimized && has_tray) {
+                show_window(handle);
+            }
             restart_runner(handle);
             start_measurer(handle);
             Ok(())

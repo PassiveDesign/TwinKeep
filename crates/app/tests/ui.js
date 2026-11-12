@@ -32,7 +32,7 @@ const mock = () => {
       last: { at: back(180), job: 'Music', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: a.mp3: Access is denied.', 'Failed: b.mp3: Access is denied.'] } },
   ];
   const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\config.toml', load_error: null,
-    settings: { theme: 'system', max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
+    settings: { theme: 'system', colourway: 'classic', start_at_login: false, max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
   window.calls = []; let onChanged = () => {};
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => {
@@ -213,14 +213,34 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('#tab-prefs');
     assert(await page.inputValue('#p-parallel') === '2' && await page.isEnabled('#p-wake') && await page.isEnabled('#p-admin'), 'preferences show saved values, all available on Windows');
     await page.selectOption('#p-theme', 'dark');
-    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert(darkBg === 'rgb(21, 23, 28)', 'dark theme applies on a light system: ' + darkBg);
     await page.fill('#p-parallel', '4'); await page.locator('#p-parallel').blur();
+    // colourways
+    const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    assert(await page.locator('#p-ways input').count() === 6 && await page.isChecked('#p-ways input[value="classic"]'), 'six colourways, classic to start');
+    const seen = new Set([await accent()]);
+    for (const way of ['forest', 'ocean', 'ember', 'violet', 'mono']) {
+      await page.locator(`.way:has(input[value="${way}"])`).click();
+      await page.waitForFunction((w) => document.documentElement.dataset.colourway === w, way);
+      seen.add(await accent());
+      if (way === 'forest') await shot(page, 'preferences-forest-dark');
+    }
+    assert(seen.size === 6, 'each colourway has its own colours: ' + [...seen]);
+    await page.selectOption('#p-theme', 'light');
+    await page.waitForFunction(() => document.documentElement.dataset.mode === 'light');
+    assert(!seen.has(await accent()), 'a colourway has a separate light form: ' + await accent());
+    await page.selectOption('#p-theme', 'dark');
+    await page.locator('.way:has(input[value="forest"])').click();
+    await page.waitForFunction(() => document.documentElement.dataset.colourway === 'forest');
+    const family = await page.evaluate(async () => { await document.fonts.ready; return { body: getComputedStyle(document.body).fontFamily, loaded: document.fonts.check('500 14px Figtree') && [...document.fonts].some(f => f.family.includes('Figtree') && f.status === 'loaded') }; });
+    assert(family.body.startsWith('Figtree') && family.loaded, 'the page is set in Figtree and the font loads: ' + JSON.stringify(family));
+    await page.check('#p-startup');
     await page.check('#p-low'); await page.check('#p-wake'); await page.check('#p-admin');
     await page.waitForSelector('#p-admin-restart:not([hidden])');
     let prefs = await page.evaluate(() => window.calls.filter(c => c[0] === 'save_settings').pop()[1].settings);
-    assert(JSON.stringify(prefs) === JSON.stringify({ theme: 'dark', max_parallel_jobs: 4, low_priority: true, wake_for_schedules: true, run_as_admin: true }), 'every preference is saved: ' + JSON.stringify(prefs));
+    assert(JSON.stringify(prefs) === JSON.stringify({ theme: 'dark', colourway: 'forest', start_at_login: true, max_parallel_jobs: 4, low_priority: true, wake_for_schedules: true, run_as_admin: true }), 'every preference is saved: ' + JSON.stringify(prefs));
     assert((await page.innerText('#p-admin-state')).includes('not running as administrator yet'), 'admin state explained');
     await shot(page, `preferences`);
     await page.click('#p-admin-restart');
@@ -231,11 +251,14 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForFunction(() => document.getElementById('prefs-error').textContent === 'unlucky');
     await page.waitForFunction(() => document.getElementById('p-parallel').value === '4');
     assert(true, 'a save the app rejects is shown and the control goes back');
-    await page.selectOption('#p-theme', 'light');
-    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
     await page.selectOption('#p-theme', 'system');
-    await page.waitForFunction(() => !('theme' in document.documentElement.dataset));
-    assert(true, 'theme can go back to following the system');
+    await page.waitForFunction(() => document.documentElement.dataset.mode === 'light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => document.documentElement.dataset.mode === 'light');
+    assert(true, 'theme can go back to following the system, and follows it live');
+    assert(await page.evaluate(() => JSON.parse(localStorage.getItem('look')).colourway) === 'forest', 'the look is remembered for the next start');
 
     await page.click('#tab-activity');
     await shot(page, `activity`);
@@ -250,7 +273,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.addInitScript(mock); await page.goto('file://' + path.join(ui, 'index.html')); await page.waitForSelector('.job');
     await page.click('#tab-prefs');
     await page.selectOption('#p-theme', 'light');
-    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await page.waitForFunction(() => document.documentElement.dataset.mode === 'light');
     const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert(bg === 'rgb(245, 246, 248)', 'light theme applies on a dark system: ' + bg);
     assert(await page.isDisabled('#p-wake') && await page.isDisabled('#p-admin') && await page.isVisible('#p-wake-unsupported'), 'Windows-only preferences are disabled and say why elsewhere');
