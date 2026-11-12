@@ -33,6 +33,8 @@ fn realtime_job(root: &Path) -> Job {
         archive: ArchivePolicy::default(),
         exclude: vec![],
         verify: false,
+        snapshot: Default::default(),
+        shadow_copy: false,
     }
 }
 

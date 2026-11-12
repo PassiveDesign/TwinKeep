@@ -35,6 +35,15 @@ pub struct Job {
     /// source. A copy that does not match is reported and never kept.
     #[serde(default)]
     pub verify: bool,
+    /// One-way jobs only: remember what is in the destination between runs
+    /// instead of walking it every time. See the `snapshot` module.
+    #[serde(default)]
+    pub snapshot: SnapshotPolicy,
+    /// When a file cannot be read because another program has it locked,
+    /// read it from a shadow copy of its volume instead. Windows only, and
+    /// needs administrator rights. See the `shadow` module.
+    #[serde(default)]
+    pub shadow_copy: bool,
     /// Glob patterns, matched against the path relative to the job root,
     /// for files and folders to leave out (for example `*.tmp`, `node_modules`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -109,7 +118,38 @@ pub struct ArchivePolicy {
     pub retention_days: Option<u32>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotPolicy {
+    /// Trust a remembered picture of the destination between full walks.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Walk the destination in full at least this often, to notice anything
+    /// that changed it behind the job's back.
+    #[serde(default = "default_full_scan_hours")]
+    pub full_scan_hours: u32,
+}
+
+fn default_full_scan_hours() -> u32 {
+    24
+}
+
+impl Default for SnapshotPolicy {
+    fn default() -> Self {
+        SnapshotPolicy {
+            enabled: false,
+            full_scan_hours: default_full_scan_hours(),
+        }
+    }
+}
+
 impl Job {
+    /// Whether runs of this job may use a remembered destination. A two-way
+    /// job cannot: it has to see what changed on the destination.
+    pub fn uses_snapshot(&self) -> bool {
+        self.snapshot.enabled && self.mode == SyncMode::OneWay
+    }
+
     pub fn validate(&self) -> Result<()> {
         let ctx = || format!("job \"{}\"", self.name);
         if self.name.is_empty()
@@ -143,6 +183,9 @@ impl Job {
                     ctx()
                 );
             }
+        }
+        if self.snapshot.full_scan_hours == 0 {
+            bail!("{}: snapshot full_scan_hours must be above zero", ctx());
         }
         match &self.trigger {
             Trigger::Interval { every_secs: 0 } => bail!("{}: interval must be above zero", ctx()),

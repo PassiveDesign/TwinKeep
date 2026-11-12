@@ -16,6 +16,7 @@ use crate::plan;
 use crate::platform::LowPriority;
 use crate::scan::scan;
 use crate::settings::Settings;
+use crate::snapshot;
 use crate::state::State;
 
 pub use crate::exec::Report;
@@ -84,6 +85,9 @@ pub struct RunOptions {
     pub dry_run: bool,
     /// Run even when a side looks unexpectedly empty.
     pub force: bool,
+    /// Walk the destination even if the job keeps a snapshot of it. Runs a
+    /// person starts by hand ask for this, to be sure of what is there.
+    pub full_scan: bool,
 }
 
 /// Runs `job` once. `state_dir` holds what two-way jobs remember between runs.
@@ -126,16 +130,28 @@ pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Repor
     }
 
     let excludes = job.exclude_set()?;
-    let scan_both = || -> Result<_> {
-        let source = scan(&job.source, &excludes)?;
-        let destination = if job.destination.is_dir() {
-            scan(&job.destination, &excludes)?
+    let scan_destination = || -> Result<_> {
+        if job.destination.is_dir() {
+            scan(&job.destination, &excludes)
         } else {
-            Default::default()
-        };
-        Ok((source, destination))
+            Ok(Default::default())
+        }
     };
-    let (source, destination) = scan_both()?;
+    let scan_both = || -> Result<_> { Ok((scan(&job.source, &excludes)?, scan_destination()?)) };
+
+    // A one-way job may know what is in its destination without walking it.
+    let snapshot_file = snapshot::file(state_dir, &job.name);
+    let remembered = if job.uses_snapshot() && !options.full_scan {
+        snapshot::load(&snapshot_file, job, &excludes)
+    } else {
+        None
+    };
+    let source = scan(&job.source, &excludes)?;
+    let used_snapshot = remembered.is_some();
+    let (mut destination, scanned_at) = match remembered {
+        Some((tree, scanned_at)) => (tree, scanned_at),
+        None => (scan_destination()?, snapshot::walked_now()),
+    };
 
     let two_way = job.mode == SyncMode::TwoWay;
     let state_file = State::file(state_dir, &job.name);
@@ -175,6 +191,7 @@ pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Repor
     let mut report = Report {
         planned: plan.actions.clone(),
         skipped: plan.skipped.clone(),
+        used_snapshot,
         ..Default::default()
     };
     if options.dry_run {
@@ -182,6 +199,21 @@ pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Repor
     }
 
     exec::execute(job, &plan, &archive::new_stamp(), &mut report);
+
+    if !job.uses_snapshot() {
+        // A picture left from when the option was on would be out of date
+        // by the time it was turned on again.
+        snapshot::forget(state_dir, &job.name);
+    } else {
+        // Look again at just the paths this run touched, then remember the
+        // result. After any failure the next run walks the destination.
+        snapshot::refresh(&mut destination, &job.destination, &plan);
+        let trusted = report.errors.is_empty().then_some(scanned_at);
+        if let Err(e) = snapshot::save(&snapshot_file, job, &destination, trusted) {
+            log::warn!("could not save the destination snapshot: {e:#}");
+            snapshot::forget(state_dir, &job.name);
+        }
+    }
 
     if two_way {
         let (source, destination) = if plan.actions.is_empty() {

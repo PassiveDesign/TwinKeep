@@ -15,6 +15,8 @@ and tray icon, and a command line tool. They share the same jobs.
 | How changed files are copied | **Whole file** replacement, or **delta** (only the blocks that differ are rewritten) |
 | Old revisions | Optionally **archived** when a file is overwritten or deleted, with an optional retention period |
 | Verification | Optionally read each copy back and compare its **checksum** with the source |
+| Destination snapshot | One-way jobs can **remember what is in the destination** instead of reading through it on every run, for large folders and network shares |
+| Files in use | On Windows, a file locked by another program can be copied from a **shadow copy** |
 | Deletions | Carried across by default; can be turned off |
 | Exclusions | Glob patterns such as `*.tmp` or `node_modules` |
 
@@ -108,7 +110,10 @@ passivesync job export jobs.toml       # save every job to a file
 passivesync job import jobs.toml       # add the jobs from a file, turned off
 ```
 
-Add `--verify` to `job add` to check every copy by checksum.
+Add `--verify` to `job add` to check every copy by checksum, `--snapshot` to
+remember the destination between runs, and `--shadow-copy` to copy locked
+files through a shadow copy. `sync --full-scan` reads through the destination
+even when the job keeps a snapshot.
 
 ### Windows
 
@@ -176,6 +181,8 @@ destination = "/mnt/nas/backups/documents"
 mode = "one-way"                 # or "two-way"
 copy = "delta"                   # or "whole-file"
 propagate_deletes = true
+verify = true                    # check each copy against the source by checksum
+shadow_copy = true               # Windows: copy locked files from a shadow copy
 exclude = ["*.tmp", "~$*"]
 
 [jobs.trigger]
@@ -189,12 +196,14 @@ rescan_secs = 900                # optional: also run on a timer
 # type = "cron"                  # sec min hour day-of-month month day-of-week
 # expression = "0 30 2 * * *"    # 02:30 every night, local time
 
-verify = true                    # check each copy against the source by checksum
-
 [jobs.archive]
 enabled = true
 retention_days = 90              # optional
 # path = "/mnt/nas/revisions"    # optional, defaults to <folder>/.passivesync/archive
+
+[jobs.snapshot]                  # one-way jobs only
+enabled = true                   # remember the destination between runs
+full_scan_hours = 24             # read it in full at least this often
 ```
 
 ## How it behaves
@@ -255,6 +264,39 @@ source changed while it was being copied, that is reported and the file is
 copied again on the next run. Verification reads both files in full, so it
 roughly doubles the time a copy takes.
 
+**Destination snapshots.** Reading through a large folder, above all on a
+network share, can take far longer than copying the few files that changed.
+With `snapshot.enabled` on, a one-way job saves what it found in the
+destination, and later runs start from that saved picture plus what the job
+has done since, instead of reading through the destination again. The source
+is still read in full on every run. The saved picture is only right while
+nothing else changes the destination, so it is checked and renewed:
+
+- The destination is read in full again once the picture is older than
+  `snapshot.full_scan_hours` (24 by default).
+- Before each use, the top level of the destination is listed, which is one
+  quick call, and must match. This catches a wiped or swapped drive.
+- A run that had any error reads the destination in full next time.
+- A run you start by hand in the app, and `sync --full-scan`, read it in full.
+- Changing the job's destination or exclusions starts a new picture.
+
+The cost is that a file changed or deleted inside the destination by
+something else is not put right until the next full read. Two-way jobs
+cannot use a snapshot, because they have to see changes on both sides. The
+picture is kept beside the job's other state, in `state/<job>.snapshot.json`.
+
+**Shadow copies (Windows).** Windows will not let a file be read while
+another program holds it open for itself alone, such as a mail store or an
+open database. With `shadow_copy` on, when a copy fails for that reason the
+job asks Windows for a shadow copy of the drive (a frozen picture of it) and
+copies the file from there. One is made only when a file is actually locked,
+at most once per drive per run, and it is deleted when the run ends. A shadow
+copy left behind by a crash is deleted the next time one is needed. Making
+one needs administrator rights, so turn on "Run as administrator" too.
+Without them the file fails as before, with a message saying why. It works
+for local drives, not network shares, and it helps with reading a locked
+file, not with replacing one that is locked on the other side.
+
 **Logs.** Each job has a log file in a `logs` folder beside the config file,
 one JSON object per line. Runs that changed files, runs that failed, and runs
 started by hand are logged, with a line for every file that failed, was
@@ -302,6 +344,8 @@ crates/core   passivesync-core: the engine, usable by any front end
   archive.rs    old revisions and retention
   state.rs      what a two-way job remembers between runs
   joblog.rs     the per-job log files
+  snapshot.rs   the remembered picture of a one-way job's destination
+  shadow.rs     reading locked files through a Windows shadow copy
   settings.rs   preferences that apply to every job
   platform.rs   low priority, wake timers and keep-awake, per operating system
   engine.rs     one full run of a job
@@ -338,4 +382,4 @@ Known limits:
 - Only content and modification time are copied, not permissions or other metadata beyond what the OS copy keeps.
 - File names that differ only by case are not reconciled between case-sensitive and case-insensitive file systems.
 - A file that is a folder on the other side is skipped and reported.
-- A real-time run rescans the whole job rather than only the changed paths.
+- A real-time run reads through the whole source rather than only the changed paths. A destination snapshot spares it reading through the destination.

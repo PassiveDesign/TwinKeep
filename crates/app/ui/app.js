@@ -291,6 +291,8 @@ function jobCard(view) {
     );
   }
   if (job.verify) chips.push("Checksum verified");
+  if (job.snapshot?.enabled && !twoWay) chips.push("Destination snapshot");
+  if (job.shadow_copy) chips.push("Shadow copy for files in use");
   if (!job.propagate_deletes) chips.push("Deletions not carried across");
 
   const isSelected = job.name === selected;
@@ -637,10 +639,24 @@ function syncEditorSections() {
     section.hidden = section.dataset.trigger !== trigger;
   }
   $("archive-options").hidden = !$("f-archive").checked;
+  // A snapshot of the destination only makes sense one way.
+  const twoWay = radio("mode") === "two-way";
+  $("f-snapshot").disabled = twoWay;
+  $("snapshot-two-way").hidden = !twoWay;
+  $("snapshot-field").classList.toggle("off", twoWay);
+  $("snapshot-options").hidden = twoWay || !$("f-snapshot").checked;
+  const windows = snapshot.platform === "windows";
+  $("f-shadow").disabled = !windows;
+  $("shadow-unsupported").hidden = windows;
+  $("shadow-field").classList.toggle("off", !windows);
   $("f-rescan").disabled = !$("f-rescan-on").checked;
 }
 $("f-trigger").addEventListener("change", syncEditorSections);
 $("f-archive").addEventListener("change", syncEditorSections);
+$("f-snapshot").addEventListener("change", syncEditorSections);
+for (const mode of document.querySelectorAll('input[name="mode"]')) {
+  mode.addEventListener("change", syncEditorSections);
+}
 $("f-rescan-on").addEventListener("change", syncEditorSections);
 
 function openEditor(job) {
@@ -660,6 +676,9 @@ function openEditor(job) {
     $("f-archive-path").value = job.archive.path ?? "";
     $("f-deletes").checked = job.propagate_deletes;
     $("f-verify").checked = Boolean(job.verify);
+    $("f-snapshot").checked = Boolean(job.snapshot?.enabled);
+    $("f-snapshot-hours").value = job.snapshot?.full_scan_hours ?? 24;
+    $("f-shadow").checked = Boolean(job.shadow_copy);
     $("f-exclude").value = (job.exclude ?? []).join("\n");
 
     const t = job.trigger;
@@ -745,6 +764,13 @@ function readEditor() {
     propagate_deletes: $("f-deletes").checked,
     archive,
     verify: $("f-verify").checked,
+    snapshot: {
+      enabled: $("f-snapshot").checked && radio("mode") === "one-way",
+      full_scan_hours: $("f-snapshot").checked
+        ? whole("f-snapshot-hours", "Hours between full checks")
+        : 24,
+    },
+    shadow_copy: $("f-shadow").checked && snapshot.platform === "windows",
     exclude: $("f-exclude")
       .value.split("\n")
       .map((line) => line.trim())
