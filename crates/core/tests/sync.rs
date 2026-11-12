@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use filetime::FileTime;
 use passivesync_core::{
-    run_job, ArchivePolicy, CopyMode, Job, Report, RunOptions, SyncMode, Trigger,
+    run_job, ArchivePolicy, CopyMode, Job, Report, RunOptions, SnapshotPolicy, SyncMode, Trigger,
 };
 use tempfile::TempDir;
 
@@ -31,6 +31,8 @@ impl Fixture {
             archive: ArchivePolicy::default(),
             exclude: vec![],
             verify: false,
+            snapshot: SnapshotPolicy::default(),
+            shadow_copy: false,
         };
         fs::create_dir(&job.source).unwrap();
         fs::create_dir(&job.destination).unwrap();
@@ -305,7 +307,7 @@ fn dry_run_changes_nothing() {
     write(f.src("a.txt"), "one", 1000);
     let options = RunOptions {
         dry_run: true,
-        force: false,
+        ..Default::default()
     };
     let report = run_job(&f.job, &f.state, options).unwrap();
     assert_eq!(report.planned.len(), 1);
@@ -324,8 +326,8 @@ fn one_way_refuses_to_wipe_the_backup_when_the_source_is_empty() {
     assert!(f.dst("a.txt").exists());
 
     let forced = RunOptions {
-        dry_run: false,
         force: true,
+        ..Default::default()
     };
     run_job(&f.job, &f.state, forced).unwrap();
     assert!(!f.dst("a.txt").exists());
@@ -474,4 +476,180 @@ fn file_against_folder_is_skipped_and_reported() {
     let report = f.run();
     assert_eq!(report.skipped.len(), 1);
     assert!(f.dst("thing").is_dir());
+}
+
+// ---------------------------------------------------- destination snapshot
+
+fn snapshot_fixture() -> Fixture {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.snapshot.enabled = true;
+    write(f.src("top.txt"), "top", 1000);
+    write(f.src("deep/a.txt"), "a", 1000);
+    write(f.src("deep/b.txt"), "b", 1000);
+    let first = f.run();
+    assert!(!first.used_snapshot, "the first run has nothing to go on");
+    f
+}
+
+fn full_scan() -> RunOptions {
+    RunOptions {
+        full_scan: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn snapshot_stands_in_for_walking_the_destination() {
+    let f = snapshot_fixture();
+
+    // Changes in the source are carried over without a walk.
+    write(f.src("deep/a.txt"), "a changed", 2000);
+    write(f.src("deep/new/c.txt"), "c", 2000);
+    fs::remove_file(f.src("deep/b.txt")).unwrap();
+    let report = f.run();
+    assert!(report.used_snapshot);
+    assert_eq!(
+        fs::read_to_string(f.dst("deep/a.txt")).unwrap(),
+        "a changed"
+    );
+    assert_eq!(fs::read_to_string(f.dst("deep/new/c.txt")).unwrap(), "c");
+    assert!(!f.dst("deep/b.txt").exists());
+
+    // The snapshot took those changes in: nothing is left to do.
+    let report = f.run();
+    assert!(report.used_snapshot);
+    assert_eq!(report.planned, vec![]);
+
+    // The price: a change made to the destination behind the job's back,
+    // below the top level, is not seen until the next full walk.
+    fs::remove_file(f.dst("deep/a.txt")).unwrap();
+    let report = f.run();
+    assert!(report.used_snapshot);
+    assert!(!f.dst("deep/a.txt").exists());
+
+    // A run that asks for a full walk, as one started by hand does, sees it.
+    let report = run_job(&f.job, &f.state, full_scan()).unwrap();
+    assert!(!report.used_snapshot);
+    assert_eq!(
+        fs::read_to_string(f.dst("deep/a.txt")).unwrap(),
+        "a changed"
+    );
+    assert!(f.run().used_snapshot, "and the walk renews the snapshot");
+}
+
+#[test]
+fn snapshot_is_dropped_when_the_top_of_the_destination_changed() {
+    let f = snapshot_fixture();
+    assert!(f.run().used_snapshot);
+
+    // Something removed at the top level, as when a drive is wiped.
+    fs::remove_file(f.dst("top.txt")).unwrap();
+    let report = f.run();
+    assert!(!report.used_snapshot);
+    assert!(f.dst("top.txt").exists());
+
+    // Something added there.
+    assert!(f.run().used_snapshot);
+    write(f.dst("stray.txt"), "stray", 1000);
+    let report = f.run();
+    assert!(!report.used_snapshot);
+    assert!(!f.dst("stray.txt").exists());
+}
+
+#[test]
+fn snapshot_is_not_trusted_when_stale_or_made_for_other_settings() {
+    let mut f = snapshot_fixture();
+    let file = passivesync_core::snapshot::file(&f.state, &f.job.name);
+    assert!(f.run().used_snapshot);
+
+    // Older than the job allows.
+    let text = fs::read_to_string(&file).unwrap();
+    let start = text.find("\"scanned_at\":").expect("has a time") + 13;
+    let end = start + text[start..].find(',').unwrap();
+    fs::write(&file, format!("{}1000{}", &text[..start], &text[end..])).unwrap();
+    assert!(!f.run().used_snapshot);
+    assert!(f.run().used_snapshot, "the walk renewed it");
+
+    // The job now leaves different things out.
+    f.job.exclude = vec!["*.tmp".into()];
+    assert!(!f.run().used_snapshot);
+    assert!(f.run().used_snapshot);
+
+    // A file that is not a snapshot at all.
+    fs::write(&file, "not json").unwrap();
+    assert!(!f.run().used_snapshot);
+
+    // Turning the option off removes the file, so it cannot be picked up
+    // out of date if the option is turned on again.
+    f.job.snapshot.enabled = false;
+    assert!(!f.run().used_snapshot);
+    assert!(!file.exists());
+
+    // Two-way jobs never use one.
+    f.job.snapshot.enabled = true;
+    f.job.mode = SyncMode::TwoWay;
+    assert!(!f.run().used_snapshot);
+    assert!(!f.run().used_snapshot);
+}
+
+#[test]
+fn a_run_with_failures_walks_the_destination_next_time() {
+    let f = snapshot_fixture();
+    // Put a folder where the job expects a file, so the copy cannot land.
+    fs::remove_file(f.dst("deep/a.txt")).unwrap();
+    write(f.dst("deep/a.txt/in-the-way.txt"), "x", 1000);
+    write(f.src("deep/a.txt"), "a changed", 2000);
+
+    let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
+    assert!(report.used_snapshot);
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+
+    let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
+    assert!(
+        !report.used_snapshot,
+        "after a failure the destination is walked"
+    );
+}
+
+// ------------------------------------------------------------ shadow copy
+
+/// A file another program holds open for itself alone is copied through a
+/// shadow copy. This needs administrator rights, so it only insists on a
+/// result where `PASSIVESYNC_REQUIRE_VSS` says the rights are there.
+#[cfg(windows)]
+#[test]
+fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut f = Fixture::new(SyncMode::OneWay);
+    write(f.src("free.txt"), "free", 1000);
+    write(f.src("locked.db"), "held by another program", 1000);
+    // Share mode 0: nobody else may open the file while this handle lives.
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(f.src("locked.db"))
+        .unwrap();
+
+    // Without the option the file fails, and says why.
+    let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(f.dst("free.txt").exists());
+    assert!(!f.dst("locked.db").exists());
+
+    f.job.shadow_copy = true;
+    let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
+    if std::env::var_os("PASSIVESYNC_REQUIRE_VSS").is_none() && !report.errors.is_empty() {
+        let why = &report.errors[0].1;
+        assert!(why.contains("shadow copy could not be used"), "{why}");
+        eprintln!("skipping the rest: {why}");
+        return;
+    }
+    assert_eq!(report.errors, vec![], "the shadow copy should have worked");
+    assert_eq!(report.shadow_copied, 1);
+    assert_eq!(
+        fs::read_to_string(f.dst("locked.db")).unwrap(),
+        "held by another program"
+    );
 }

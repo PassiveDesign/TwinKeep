@@ -20,6 +20,7 @@ use passivesync_core::config::Import;
 use passivesync_core::joblog::{self, Entry};
 use passivesync_core::runner::{self, Event};
 use passivesync_core::scan::{self, FolderStats};
+use passivesync_core::snapshot;
 use passivesync_core::state::State;
 use passivesync_core::{config, engine, run_job, Config, Job, Report, RunOptions, Settings, Theme};
 use serde::Serialize;
@@ -362,6 +363,7 @@ fn save_job(
                 joblog::file(&app.log_dir, &old),
                 joblog::file(&app.log_dir, &job.name),
             );
+            snapshot::forget(&app.state_dir, &old);
             if let Some(status) = inner.status.remove(&old) {
                 inner.status.insert(job.name.clone(), status);
             }
@@ -390,6 +392,7 @@ fn delete_job(handle: AppHandle, app: Shared, name: String) -> Result<(), String
         inner.folders.remove(&name);
         // A later job of the same name must not inherit this one's memory.
         let _ = std::fs::remove_file(State::file(&app.state_dir, &name));
+        snapshot::forget(&app.state_dir, &name);
         let _ = joblog::clear(&app.log_dir, &name);
     }
     restart_runner(&handle);
@@ -437,9 +440,12 @@ fn run_now(handle: AppHandle, app: Shared, name: String, force: bool) -> Result<
     thread::spawn(move || {
         app.started(&job.name);
         changed(&handle);
+        // A run started by hand checks the destination itself, even for
+        // a job that normally trusts its snapshot.
         let options = RunOptions {
             dry_run: false,
             force,
+            full_scan: true,
         };
         let result = run_job(&job, &app.state_dir, options).map_err(text);
         app.finished(&job.name, &result, true);
@@ -455,6 +461,7 @@ fn preview(app: Shared, name: String) -> Result<Vec<String>, String> {
     let options = RunOptions {
         dry_run: true,
         force: true,
+        full_scan: true,
     };
     let report = run_job(&job, &app.state_dir, options).map_err(text)?;
     let skipped = report
@@ -577,6 +584,7 @@ fn import_jobs(handle: AppHandle, app: Shared, path: PathBuf) -> Result<Import, 
             // Nothing left behind by an old job of the same name applies.
             inner.status.remove(name);
             let _ = std::fs::remove_file(State::file(&app.state_dir, name));
+            snapshot::forget(&app.state_dir, name);
             let _ = joblog::clear(&app.log_dir, name);
             app.measure(&mut inner, name);
         }

@@ -9,8 +9,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use passivesync_core::runner::Event;
 use passivesync_core::{
-    joblog, run_job, runner, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions, SyncMode,
-    Trigger,
+    joblog, run_job, runner, snapshot, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions,
+    SnapshotPolicy, SyncMode, Trigger,
 };
 
 #[derive(Parser)]
@@ -37,6 +37,9 @@ enum Command {
         /// Go ahead even when a side looks unexpectedly empty.
         #[arg(long)]
         force: bool,
+        /// Walk the destination even if the job keeps a snapshot of it.
+        #[arg(long)]
+        full_scan: bool,
     },
     /// Keep running every enabled real-time and scheduled job until stopped.
     Run,
@@ -107,6 +110,22 @@ struct AddJob {
     /// Read each copy back and check it against the source by checksum.
     #[arg(long)]
     verify: bool,
+    /// One-way jobs: remember what is in the destination between runs
+    /// instead of walking it every time. Faster for large folders.
+    #[arg(long)]
+    snapshot: bool,
+    /// With --snapshot, walk the destination in full at least this often.
+    #[arg(
+        long,
+        value_name = "HOURS",
+        default_value_t = 24,
+        requires = "snapshot"
+    )]
+    snapshot_full_scan_hours: u32,
+    /// Windows: read a file another program has locked from a shadow copy.
+    /// Needs administrator rights.
+    #[arg(long)]
+    shadow_copy: bool,
     /// Do not carry deletions across.
     #[arg(long)]
     keep_deleted: bool,
@@ -230,6 +249,7 @@ fn real_main() -> Result<()> {
                     return Err(e).with_context(|| format!("removing {}", state.display()));
                 }
             }
+            snapshot::forget(&state_dir, &job.name);
             joblog::clear(&log_dir, &job.name)?;
             println!("Job \"{}\" removed. Its files were left alone.", job.name);
         }
@@ -237,9 +257,18 @@ fn real_main() -> Result<()> {
             name,
             dry_run,
             force,
+            full_scan,
         } => {
             let job = find(&config, &name)?;
-            let result = run_job(&job, &state_dir, RunOptions { dry_run, force });
+            let result = run_job(
+                &job,
+                &state_dir,
+                RunOptions {
+                    dry_run,
+                    force,
+                    full_scan,
+                },
+            );
             if !dry_run {
                 let outcome = result.as_ref().map_err(|e| format!("{e:#}")).cloned();
                 let (entry, _) = joblog::Entry::from_run(&job.name, &outcome);
@@ -375,6 +404,11 @@ impl AddJob {
             },
             exclude: self.exclude,
             verify: self.verify,
+            snapshot: SnapshotPolicy {
+                enabled: self.snapshot,
+                full_scan_hours: self.snapshot_full_scan_hours,
+            },
+            shadow_copy: self.shadow_copy,
         };
         job.validate()?;
         Ok(job)

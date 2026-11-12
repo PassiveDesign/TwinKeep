@@ -10,6 +10,7 @@ use filetime::FileTime;
 use crate::archive;
 use crate::job::{CopyMode, Job};
 use crate::plan::{Action, Plan, Side};
+use crate::shadow::Session;
 
 /// Block size for delta copies.
 pub const DELTA_BLOCK: usize = 128 * 1024;
@@ -28,6 +29,10 @@ pub struct Report {
     pub archived: usize,
     /// Copies read back and found to match the source by checksum.
     pub verified: usize,
+    /// Files that were locked and so were read from a shadow copy.
+    pub shadow_copied: usize,
+    /// The destination was taken from the job's snapshot, not walked.
+    pub used_snapshot: bool,
     /// Every file copied, with the size and time of the version copied.
     pub transfers: Vec<Transfer>,
     /// Total size of the files copied.
@@ -76,6 +81,9 @@ impl Report {
         if self.verified > 0 {
             text.push_str(&format!(", {} verified", self.verified));
         }
+        if self.shadow_copied > 0 {
+            text.push_str(&format!(", {} from a shadow copy", self.shadow_copied));
+        }
         if self.bytes_copied > 0 {
             text.push_str(&format!(
                 "; wrote {} of {} bytes",
@@ -93,6 +101,19 @@ impl Report {
 }
 
 pub fn execute(job: &Job, plan: &Plan, stamp: &str, report: &mut Report) {
+    // Any shadow copies made along the way are deleted when this is dropped.
+    let mut shadows = Session::new(job.shadow_copy);
+    execute_with(job, plan, stamp, report, &mut shadows);
+}
+
+/// As `execute`, with the shadow copies to use supplied by the caller.
+pub fn execute_with(
+    job: &Job,
+    plan: &Plan,
+    stamp: &str,
+    report: &mut Report,
+    shadows: &mut Session,
+) {
     let root = |side: Side| -> &Path {
         match side {
             Side::Source => &job.source,
@@ -105,9 +126,10 @@ pub fn execute(job: &Job, plan: &Plan, stamp: &str, report: &mut Report) {
                 path,
                 fs::create_dir_all(root(*side).join(path)).map(|()| report.dirs_created += 1),
             ),
-            Action::Copy { to, path, conflict } => {
-                (path, copy(job, *to, path, *conflict, stamp, report))
-            }
+            Action::Copy { to, path, conflict } => (
+                path,
+                copy(job, *to, path, *conflict, stamp, report, shadows),
+            ),
             Action::Delete {
                 side,
                 path,
@@ -139,17 +161,53 @@ fn copy(
     conflict: bool,
     stamp: &str,
     report: &mut Report,
+    shadows: &mut Session,
 ) -> io::Result<()> {
-    let (from_root, to_root) = match to {
-        Side::Destination => (&job.source, &job.destination),
-        Side::Source => (&job.destination, &job.source),
+    let from_root = match to {
+        Side::Destination => &job.source,
+        Side::Source => &job.destination,
     };
     let src = from_root.join(rel);
+    match copy_from(job, to, rel, &src, conflict, stamp, report) {
+        // The file is locked by another program. Read it from a shadow copy
+        // of its volume instead, if the job allows and one can be made.
+        Err(error) if shadows.wants(&error) => {
+            let frozen = shadows.path_for(&src).map_err(|why| {
+                io::Error::other(format!(
+                    "the file is in use by another program ({error}), and a shadow copy could not be used: {why}"
+                ))
+            })?;
+            copy_from(job, to, rel, &frozen, conflict, stamp, report)?;
+            report.shadow_copied += 1;
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// Copies the file at `src`, which is `rel` on the other side or a frozen
+/// picture of it, into place as `rel` on side `to`.
+fn copy_from(
+    job: &Job,
+    to: Side,
+    rel: &str,
+    src: &Path,
+    conflict: bool,
+    stamp: &str,
+    report: &mut Report,
+) -> io::Result<()> {
+    let to_root = match to {
+        Side::Destination => &job.destination,
+        Side::Source => &job.source,
+    };
     let dst = to_root.join(rel);
+    // Find out that the file cannot be read before anything is moved aside
+    // to make room for it.
+    drop(File::open(src)?);
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
-    let src_meta = fs::metadata(&src)?;
+    let src_meta = fs::metadata(src)?;
     let mtime = FileTime::from_last_modification_time(&src_meta);
     let delta = job.copy == CopyMode::Delta;
     let existed = dst.is_file();
@@ -177,8 +235,8 @@ fn copy(
     // A whole-file copy is checked before it replaces the target. A delta
     // copy is checked in place and redone as a whole-file copy if it is off.
     let check = |copy: &Path| -> io::Result<()> {
-        if job.verify && checksum(&src)? != checksum(copy)? {
-            let now = fs::metadata(&src)?;
+        if job.verify && checksum(src)? != checksum(copy)? {
+            let now = fs::metadata(src)?;
             let moved =
                 now.len() != src_meta.len() || FileTime::from_last_modification_time(&now) != mtime;
             return Err(io::Error::other(if moved {
@@ -192,11 +250,11 @@ fn copy(
     let mut written = 0;
     let mut done = false;
     if base && delta {
-        written = delta_copy(&src, &dst)?;
+        written = delta_copy(src, &dst)?;
         done = check(&dst).is_ok();
     }
     if !done {
-        written += whole_copy(&src, &dst, mtime, &check)?;
+        written += whole_copy(src, &dst, mtime, &check)?;
     }
     // The time is set last, so a copy that failed part way still looks
     // different from the source and is redone on the next run.
@@ -348,6 +406,93 @@ fn delete(job: &Job, root: &Path, rel: &str, stamp: &str, report: &mut Report) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shadow::tests::Fake;
+    use std::sync::{Arc, Mutex};
+
+    fn job(root: &Path, shadow_copy: bool) -> Job {
+        Job {
+            name: "t".into(),
+            source: root.join("src"),
+            destination: root.join("dst"),
+            enabled: true,
+            mode: Default::default(),
+            trigger: Default::default(),
+            copy: CopyMode::WholeFile,
+            propagate_deletes: true,
+            archive: Default::default(),
+            verify: true,
+            snapshot: Default::default(),
+            shadow_copy,
+            exclude: vec![],
+        }
+    }
+
+    /// A file that cannot be read where it lives is read from the shadow
+    /// copy instead. The stand-in treats "not found" as "locked".
+    #[test]
+    fn a_locked_file_is_copied_from_a_shadow_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["src", "dst", "frozen"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("src/free.txt"), "free").unwrap();
+        fs::write(root.join("frozen/locked.db"), "frozen contents").unwrap();
+        fs::write(root.join("dst/locked.db"), "old").unwrap();
+        let plan = Plan {
+            actions: ["free.txt", "locked.db", "gone.txt"]
+                .map(|path| Action::Copy {
+                    to: Side::Destination,
+                    path: path.into(),
+                    conflict: false,
+                })
+                .to_vec(),
+            skipped: vec![],
+        };
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let session = |enabled| {
+            Session::with(
+                enabled,
+                Box::new(Fake {
+                    live: root.join("src"),
+                    frozen: root.join("frozen"),
+                    log: log.clone(),
+                    fail: false,
+                }),
+                |e| e.kind() == io::ErrorKind::NotFound,
+            )
+        };
+
+        // Without the option the locked file simply fails.
+        let mut report = Report::default();
+        let mut off = session(false);
+        execute_with(&job(root, false), &plan, "s", &mut report, &mut off);
+        drop(off);
+        assert_eq!(report.errors.len(), 2);
+        assert_eq!(
+            fs::read_to_string(root.join("dst/locked.db")).unwrap(),
+            "old"
+        );
+        assert!(log.lock().unwrap().is_empty());
+
+        // With it, the file comes from the shadow copy, which is then deleted.
+        let mut report = Report::default();
+        let mut on = session(true);
+        execute_with(&job(root, true), &plan, "s", &mut report, &mut on);
+        drop(on);
+        assert_eq!(
+            fs::read_to_string(root.join("dst/locked.db")).unwrap(),
+            "frozen contents"
+        );
+        assert_eq!(report.shadow_copied, 1);
+        assert_eq!(report.files_updated, 2);
+        assert_eq!(report.verified, 2);
+        // A file missing from the shadow copy too is still reported.
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].0, "gone.txt");
+        assert!(report.summary().contains("1 from a shadow copy"));
+        assert_eq!(*log.lock().unwrap(), ["create", "delete one"]);
+    }
 
     #[test]
     fn checksums_tell_contents_apart() {

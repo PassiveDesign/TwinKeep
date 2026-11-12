@@ -205,6 +205,22 @@
           <span><b>Verify copies with a checksum</b><small>Each copy is read back and compared with the original. Slower, and a copy that does not match is reported and never kept.</small></span></label>
       </div>
 
+      <div class="field" id="snapshot-field">
+        <label class="check"><input type="checkbox" id="f-snapshot">
+          <span><b>Remember what is in the destination</b><small>For large folders and network shares. Runs use a saved snapshot of the destination instead of reading through all of it each time. Only use this when nothing else changes the destination: a change made there by hand is not noticed until the next full check.</small></span></label>
+        <div class="sub" id="snapshot-options">
+          <label>Check the destination in full every <input type="number" id="f-snapshot-hours" min="1" value="24" class="num"> hours</label>
+          <small>It is also checked in full when you run the job by hand, and after any run that had an error.</small>
+        </div>
+        <small id="snapshot-two-way" class="unsupported" hidden>Not available for two-way sync, which has to see changes on both sides.</small>
+      </div>
+
+      <div class="field" id="shadow-field">
+        <label class="check"><input type="checkbox" id="f-shadow">
+          <span><b>Use a shadow copy for files that are in use</b><small>When a file cannot be read because another program has it locked, it is copied from a Windows shadow copy of the drive instead. Needs "Run as administrator" in Preferences, and works for local drives, not network shares.</small></span></label>
+        <small id="shadow-unsupported" class="unsupported" hidden>Only available on Windows.</small>
+      </div>
+
       <div class="field">
         <label class="check"><input type="checkbox" id="f-deletes" checked>
           <span><b>Carry deletions across</b><small>When a file is deleted on one side, delete it on the other.</small></span></label>

@@ -15,7 +15,7 @@ const mock = () => {
   const jobs = [
     { job: { name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way',
         trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true,
-        archive: { enabled: true, retention_days: 90 }, exclude: ['*.tmp'], verify: true },
+        archive: { enabled: true, retention_days: 90 }, exclude: ['*.tmp'], verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true },
       running: false, retry: null, folder: { stats: { bytes: 5 * 1024 ** 3 + 300 * 1024 ** 2, files: 18204, folders: 1312, unreadable: 0 }, error: null },
       last: { at: back(5), job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived; wrote 12 of 12 bytes', details: [], changes: 2, errors: 0 } },
     { job: { name: 'Projects', source: 'C:\\Projects', destination: 'D:\\Mirror\\Projects', enabled: true, mode: 'two-way',
@@ -90,6 +90,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert((await card(1).innerText()).includes('Daily at 02:30'), 'daily cron described');
     assert(await card(1).locator('button', { hasText: 'Run now' }).isDisabled(), 'running job cannot be run again');
     assert((await card(0).innerText()).includes('Checksum verified'), 'verify shown on the card');
+    assert((await card(0).innerText()).includes('Destination snapshot') && (await card(0).innerText()).includes('Shadow copy for files in use') && !(await card(1).innerText()).includes('snapshot'), 'snapshot and shadow copy shown on the card');
 
     await page.waitForSelector('#log-list li');
     assert(await page.innerText('#log-title') === 'Log of "Documents"' && await card(0).getAttribute('aria-current') === 'true', 'first job is selected to start with');
@@ -172,7 +173,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForFunction(() => !document.getElementById('editor').open);
     let saved = await page.evaluate(() => window.calls.find(c => c[0] === 'save_job')[1]);
     assert(saved.original === 'Documents', 'edit names the original');
-    assert(JSON.stringify(saved.job) === JSON.stringify({ name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way', trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true, archive: { enabled: true, retention_days: 90 }, verify: true, exclude: ['*.tmp'] }), 'edit round trip unchanged: ' + JSON.stringify(saved.job));
+    assert(JSON.stringify(saved.job) === JSON.stringify({ name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way', trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true, archive: { enabled: true, retention_days: 90 }, verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true, exclude: ['*.tmp'] }), 'edit round trip unchanged: ' + JSON.stringify(saved.job));
 
     // new job, with a bad name first
     await page.click('#new-job');
@@ -182,7 +183,10 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('.browse[data-for="f-source"]');
     assert(await page.inputValue('#f-source') === 'C:\\Picked\\Folder', 'browse fills the field');
     await page.fill('#f-destination', 'D:\\Out');
+    await page.check('#f-snapshot'); await page.check('#f-shadow');
+    assert(await page.isVisible('#snapshot-options') && await page.inputValue('#f-snapshot-hours') === '24', 'snapshot option opens its settings, 24 hours to start');
     await page.check('input[name="mode"][value="two-way"]');
+    assert(await page.isDisabled('#f-snapshot') && await page.isVisible('#snapshot-two-way') && await page.isHidden('#snapshot-options'), 'snapshot is not offered for two-way sync');
     await page.selectOption('#f-trigger', 'interval');
     await page.fill('#f-every', '2'); await page.selectOption('#f-every-unit', '3600');
     await page.check('#f-archive');
@@ -193,7 +197,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('#editor-save');
     await page.waitForFunction(() => !document.getElementById('editor').open);
     saved = await page.evaluate(() => window.calls.filter(c => c[0] === 'save_job').pop()[1]);
-    assert(saved.original === null && JSON.stringify(saved.job.trigger) === '{"type":"interval","every_secs":7200}' && saved.job.mode === 'two-way' && saved.job.archive.enabled === true && !('retention_days' in saved.job.archive) && saved.job.verify === false, 'new job built right: ' + JSON.stringify(saved.job));
+    assert(saved.original === null && JSON.stringify(saved.job.trigger) === '{"type":"interval","every_secs":7200}' && saved.job.mode === 'two-way' && saved.job.archive.enabled === true && !('retention_days' in saved.job.archive) && saved.job.verify === false && saved.job.snapshot.enabled === false && saved.job.shadow_copy === true, 'new job built right: ' + JSON.stringify(saved.job));
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 4);
 
     // preview, pause, delete, activity
@@ -277,6 +281,9 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert(bg === 'rgb(245, 246, 248)', 'light theme applies on a dark system: ' + bg);
     assert(await page.isDisabled('#p-wake') && await page.isDisabled('#p-admin') && await page.isVisible('#p-wake-unsupported'), 'Windows-only preferences are disabled and say why elsewhere');
+    await page.click('#tab-jobs'); await page.click('#new-job');
+    assert(await page.isDisabled('#f-shadow') && await page.isVisible('#shadow-unsupported') && await page.isEnabled('#f-snapshot'), 'shadow copy is Windows only, snapshots are not');
+    await page.click('#editor [data-close]');
     await page.close();
   }
   // narrow window
