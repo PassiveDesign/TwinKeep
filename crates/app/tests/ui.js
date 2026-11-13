@@ -215,7 +215,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(true, 'delete asks then removes');
     // preferences
     await page.click('#tab-prefs');
-    assert(await page.inputValue('#p-parallel') === '2' && await page.isEnabled('#p-wake') && await page.isEnabled('#p-admin'), 'preferences show saved values, all available on Windows');
+    assert(await page.inputValue('#p-parallel') === '2' && await page.isVisible('#p-wake') && await page.isVisible('#p-admin'), 'preferences show saved values, all available on Windows');
     await page.selectOption('#p-theme', 'dark');
     await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -280,9 +280,11 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForFunction(() => document.documentElement.dataset.mode === 'light');
     const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert(bg === 'rgb(245, 246, 248)', 'light theme applies on a dark system: ' + bg);
-    assert(await page.isDisabled('#p-wake') && await page.isDisabled('#p-admin') && await page.isVisible('#p-wake-unsupported'), 'Windows-only preferences are disabled and say why elsewhere');
-    await page.click('#tab-jobs'); await page.click('#new-job');
-    assert(await page.isDisabled('#f-shadow') && await page.isVisible('#shadow-unsupported') && await page.isEnabled('#f-snapshot'), 'shadow copy is Windows only, snapshots are not');
+    assert(await page.isHidden('#p-wake-section') && await page.isHidden('#p-admin-section') && await page.isVisible('#p-startup') && await page.isVisible('#p-low'), 'Windows-only preferences are left out elsewhere');
+    await page.click('#tab-jobs');
+    assert(!(await page.locator('.job').first().innerText()).includes('Shadow copy'), 'no shadow copy chip elsewhere');
+    await page.click('#new-job');
+    assert(await page.isHidden('#shadow-field') && await page.isEnabled('#f-snapshot'), 'shadow copy is Windows only, snapshots are not');
     await page.click('#editor [data-close]');
     await page.close();
   }

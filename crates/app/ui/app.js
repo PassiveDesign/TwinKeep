@@ -292,7 +292,7 @@ function jobCard(view) {
   }
   if (job.verify) chips.push("Checksum verified");
   if (job.snapshot?.enabled && !twoWay) chips.push("Destination snapshot");
-  if (job.shadow_copy) chips.push("Shadow copy for files in use");
+  if (job.shadow_copy && snapshot.platform === "windows") chips.push("Shadow copy for files in use");
   if (!job.propagate_deletes) chips.push("Deletions not carried across");
 
   const isSelected = job.name === selected;
@@ -409,12 +409,10 @@ function renderPrefs() {
   $("p-low").checked = settings.low_priority;
   $("p-wake").checked = settings.wake_for_schedules;
   $("p-admin").checked = settings.run_as_admin;
-  for (const id of ["p-wake", "p-admin"]) {
-    $(id).disabled = !windows;
-    $(id).closest(".pref").classList.toggle("off", !windows);
-    $(`${id}-unsupported`).hidden = windows;
-  }
-  $("p-admin-state").hidden = !windows;
+  // Windows-only preferences are left out elsewhere. Their values are kept,
+  // so a config brought over from Windows is saved back unchanged.
+  $("p-wake-section").hidden = !windows;
+  $("p-admin-section").hidden = !windows;
   $("p-admin-state").textContent = snapshot.elevated
     ? settings.run_as_admin
       ? "PassiveSync is running as administrator."
@@ -645,10 +643,7 @@ function syncEditorSections() {
   $("snapshot-two-way").hidden = !twoWay;
   $("snapshot-field").classList.toggle("off", twoWay);
   $("snapshot-options").hidden = twoWay || !$("f-snapshot").checked;
-  const windows = snapshot.platform === "windows";
-  $("f-shadow").disabled = !windows;
-  $("shadow-unsupported").hidden = windows;
-  $("shadow-field").classList.toggle("off", !windows);
+  $("shadow-field").hidden = snapshot.platform !== "windows";
   $("f-rescan").disabled = !$("f-rescan-on").checked;
 }
 $("f-trigger").addEventListener("change", syncEditorSections);

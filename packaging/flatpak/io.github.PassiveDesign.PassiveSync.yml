@@ -1,0 +1,60 @@
+app-id: io.github.PassiveDesign.PassiveSync
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: passivesync-desktop
+
+finish-args:
+  # A window, drawn by WebKitGTK.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # The tray icon (KDE and any desktop with the StatusNotifier protocol).
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # The tray library writes the icon to $XDG_RUNTIME_DIR/tray-icon and gives
+  # the desktop that path. $XDG_RUNTIME_DIR is private inside the sandbox, so
+  # without sharing this folder the desktop cannot find the icon.
+  - --filesystem=xdg-run/tray-icon:create
+  # Syncing is the whole job: the source and destination can be any folder,
+  # including mounted drives and network shares (/mnt, /media, /run/media,
+  # and shares mounted through GVfs).
+  - --filesystem=host
+  - --filesystem=xdg-run/gvfs
+  - --filesystem=xdg-run/gvfsd
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/passivesync/cargo
+    # The window's app id has to match the .desktop file and icon name, and
+    # the Windows installer keeps its own identifier, so only this build
+    # changes it.
+    TAURI_CONFIG: '{"identifier":"io.github.PassiveDesign.PassiveSync"}'
+
+modules:
+  # The tray icon library the desktop app loads at run time.
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  - name: passivesync
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --locked
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/passivesync-desktop -t /app/bin
+      - install -Dm755 target/release/passivesync -t /app/bin
+      - install -Dm644 packaging/flatpak/io.github.PassiveDesign.PassiveSync.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/io.github.PassiveDesign.PassiveSync.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 crates/app/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.PassiveDesign.PassiveSync.png
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .git
+          - packaging/flatpak/.flatpak-builder
+          - packaging/flatpak/build-dir
+          - packaging/flatpak/repo
+      - cargo-sources.json

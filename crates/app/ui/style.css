@@ -217,7 +217,7 @@ input.num { width: 76px; }
 .pref select { width: auto; min-width: 200px; }
 .pref .check { display: flex; gap: 8px; align-items: flex-start; }
 .pref .check > input { margin-top: 3px; }
-.pref.off > .check, .field.off > .check { opacity: .55; }
+.field.off > .check { opacity: .55; }
 .unsupported { color: var(--warn-text); background: var(--warn-bg); padding: 2px 8px; border-radius: 4px; }
 
 .ways { border: 0; padding: 0; margin: 6px 0 0; display: flex; gap: 8px; flex-wrap: wrap; }

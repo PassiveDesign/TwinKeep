@@ -122,8 +122,9 @@ struct AddJob {
         requires = "snapshot"
     )]
     snapshot_full_scan_hours: u32,
-    /// Windows: read a file another program has locked from a shadow copy.
+    /// Read a file another program has locked from a shadow copy.
     /// Needs administrator rights.
+    #[cfg(windows)]
     #[arg(long)]
     shadow_copy: bool,
     /// Do not carry deletions across.
@@ -408,7 +409,11 @@ impl AddJob {
                 enabled: self.snapshot,
                 full_scan_hours: self.snapshot_full_scan_hours,
             },
+            // Shadow copies are a Windows feature.
+            #[cfg(windows)]
             shadow_copy: self.shadow_copy,
+            #[cfg(not(windows))]
+            shadow_copy: false,
         };
         job.validate()?;
         Ok(job)
