@@ -140,7 +140,9 @@ pub fn run_all_with(
                         interval(Duration::from_secs(*every_secs), stop, &run)
                     }
                     Trigger::Cron { expression } => {
-                        let wake = config.settings.wake_for_schedules;
+                        // Waking from sleep is a Windows feature. A config
+                        // brought over from Windows may still ask for it.
+                        let wake = cfg!(windows) && config.settings.wake_for_schedules;
                         if let Err(e) = cron(job, expression, wake, stop, &run) {
                             on_event(Event::Finished(job, &Err(e)));
                         }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=PassiveSync
+Comment=Folder backup and sync
+Exec=passivesync-desktop
+Icon=io.github.PassiveDesign.PassiveSync
+Terminal=false
+Type=Application
+Categories=Utility;
+Keywords=backup;sync;folder;mirror;
+StartupWMClass=io.github.PassiveDesign.PassiveSync

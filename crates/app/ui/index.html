@@ -92,16 +92,16 @@
         <span><b>Run jobs at low priority</b><small>Syncing uses the processor and disk only when other programs are not asking for them. Jobs may take longer.</small></span></label>
     </section>
 
-    <section class="pref">
+    <!-- Windows only: hidden elsewhere. -->
+    <section class="pref" id="p-wake-section" hidden>
       <label class="check"><input type="checkbox" id="p-wake">
         <span><b>Wake the computer for scheduled jobs</b><small>Wakes the computer from sleep a minute before a job set to a daily time or custom schedule, and keeps it awake until the job ends. PassiveSync must be left running, and Windows must allow wake timers in its power settings. It cannot start a computer that is shut down.</small></span></label>
-      <small id="p-wake-unsupported" class="unsupported" hidden>Only available on Windows.</small>
     </section>
 
-    <section class="pref">
+    <!-- Windows only: hidden elsewhere. -->
+    <section class="pref" id="p-admin-section" hidden>
       <label class="check"><input type="checkbox" id="p-admin">
         <span><b>Run as administrator</b><small>Starts PassiveSync with administrator rights so jobs can reach files a normal account is denied. Windows asks for permission each time the app starts. Drive letters mapped to network shares may not be visible to an administrator, so use \\server\share paths for those.</small></span></label>
-      <small id="p-admin-unsupported" class="unsupported" hidden>Only available on Windows.</small>
       <p id="p-admin-state" class="muted"></p>
       <button type="button" id="p-admin-restart" hidden>Restart as administrator now</button>
     </section>
@@ -215,10 +215,10 @@
         <small id="snapshot-two-way" class="unsupported" hidden>Not available for two-way sync, which has to see changes on both sides.</small>
       </div>
 
-      <div class="field" id="shadow-field">
+      <!-- Windows only: hidden elsewhere. -->
+      <div class="field" id="shadow-field" hidden>
         <label class="check"><input type="checkbox" id="f-shadow">
           <span><b>Use a shadow copy for files that are in use</b><small>When a file cannot be read because another program has it locked, it is copied from a Windows shadow copy of the drive instead. Needs "Run as administrator" in Preferences, and works for local drives, not network shares.</small></span></label>
-        <small id="shadow-unsupported" class="unsupported" hidden>Only available on Windows.</small>
       </div>
 
       <div class="field">

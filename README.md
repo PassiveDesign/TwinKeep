@@ -78,7 +78,8 @@ On Windows, download it as described under [Windows](#windows) and
 double-click `passivesync-desktop.exe`. It needs the WebView2 runtime, which
 is part of Windows 11 and of up-to-date Windows 10.
 
-The app is set in Figtree, which is bundled in `crates/app/ui/fonts` under the SIL Open Font License.
+The app is set in Figtree, which is bundled in `crates/app/ui/fonts` under
+the SIL Open Font License.
 
 To build it yourself: `cargo build --release -p passivesync-app`. On Linux
 that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
@@ -111,8 +112,8 @@ passivesync job import jobs.toml       # add the jobs from a file, turned off
 ```
 
 Add `--verify` to `job add` to check every copy by checksum, `--snapshot` to
-remember the destination between runs, and `--shadow-copy` to copy locked
-files through a shadow copy. `sync --full-scan` reads through the destination
+remember the destination between runs, and, on Windows, `--shadow-copy` to
+copy locked files through a shadow copy. `sync --full-scan` reads through the destination
 even when the job keeps a snapshot.
 
 ### Windows
@@ -155,6 +156,46 @@ For the command line, in PowerShell from the folder holding `passivesync.exe`:
 The destination can be a local folder, a mapped drive (`Z:\backups`) or a UNC
 path (`\\nas\backups\documents`). The destination folder itself is created if
 missing, but the folder above it must already exist.
+
+### Linux (Flatpak)
+
+`packaging/flatpak` builds the desktop app and the command line tool as a
+Flatpak, `io.github.PassiveDesign.PassiveSync`. It needs `flatpak-builder`
+(the `org.flatpak.Builder` app), the GNOME 51 SDK and the Rust extension:
+
+```sh
+flatpak install --user flathub org.flatpak.Builder org.gnome.Sdk//51 \
+    org.freedesktop.Sdk.Extension.rust-stable//26.08
+cd packaging/flatpak
+git clone --depth 1 https://github.com/flathub/shared-modules.git   # once
+flatpak run org.flatpak.Builder --user --install --force-clean \
+    --disable-rofiles-fuse build-dir io.github.PassiveDesign.PassiveSync.yml
+```
+
+The build runs offline, so the crates it needs are listed in
+`cargo-sources.json`. After changing `Cargo.lock`, regenerate it with
+[`flatpak-cargo-generator.py`](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo):
+`python3 flatpak-cargo-generator.py ../../Cargo.lock -o cargo-sources.json`.
+
+How the Flatpak differs from a plain build:
+
+- The app can read and write any folder on the computer, including mounted
+  drives and network shares, but it has no network access of its own.
+- **Open PassiveSync at start-up** asks the desktop through the Background
+  portal. Some desktops ask you to allow it the first time.
+- Jobs are kept in
+  `~/.var/app/io.github.PassiveDesign.PassiveSync/config/passivesync/config.toml`,
+  not `~/.config/passivesync`. Use **Import** to bring jobs over.
+- The command line tool is inside it:
+  `flatpak run --command=passivesync io.github.PassiveDesign.PassiveSync job list`.
+- If the window does not open on Wayland with an NVIDIA graphics card (the
+  log shows `Error 71 (Protocol error) dispatching to Wayland display`), turn
+  off WebKit's DMA-BUF renderer for this app:
+  `flatpak override --user --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 io.github.PassiveDesign.PassiveSync`.
+
+Options that only work on Windows (waking for scheduled jobs, running as
+administrator, shadow copies) are left out of the app and the command line on
+other systems.
 
 ## Config file
 
@@ -354,8 +395,10 @@ crates/cli    passivesync: the command line front end
 crates/app    passivesync-desktop: the desktop app (Tauri)
   src/main.rs   commands the window calls, background runner, tray icon
   src/admin.rs  administrator rights on Windows
+  src/autostart.rs  the start-up entry, through the portal in a Flatpak
   ui/           the window's page: plain HTML, CSS and JavaScript, no build step
   tests/ui.js   browser test of the page against a stand-in backend
+packaging/flatpak  the Flatpak manifest, desktop entry and metainfo
 ```
 
 ```sh
