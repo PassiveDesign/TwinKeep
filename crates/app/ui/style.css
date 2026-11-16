@@ -170,6 +170,7 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px; width: 100%
 .fact .bad { color: var(--bad); font-weight: 600; }
 .fact .muted { font-style: italic; }
 .details { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.details.folders { list-style: none; padding-left: 0; color: var(--text); }
 .switch { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
 
 .activity { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

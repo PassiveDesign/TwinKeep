@@ -1,6 +1,7 @@
 //! Carries out a plan: creates folders, copies files, archives old
 //! revisions, deletes. One file failing does not stop the rest.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,47 @@ pub struct Report {
     pub skipped: Vec<(String, String)>,
     /// Paths that failed, with the error.
     pub errors: Vec<(String, String)>,
+    /// What happened in each top-level subfolder of the job, by name. Files
+    /// directly in the job's folder are under "". Only folders where
+    /// something changed or failed are listed.
+    pub folders: BTreeMap<String, FolderTally>,
+}
+
+/// What one run did inside one subfolder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderTally {
+    /// Files and folders created, updated, deleted, and items that failed.
+    pub created: usize,
+    pub updated: usize,
+    pub deleted: usize,
+    pub failed: usize,
+}
+
+impl FolderTally {
+    /// "3 created, 1 failed", leaving out what did not happen.
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = [
+            (self.created, "created"),
+            (self.updated, "updated"),
+            (self.deleted, "deleted"),
+            (self.failed, "failed"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        parts.join(", ")
+    }
+}
+
+/// The top-level subfolder an action belongs to: the first part of its
+/// path, or "" for a file directly in the job's folder.
+fn top_folder(path: &str, is_dir: bool) -> &str {
+    match path.split_once('/') {
+        Some((first, _)) => first,
+        None if is_dir => path,
+        None => "",
+    }
 }
 
 /// One successful copy.
@@ -138,51 +180,89 @@ fn run_plan(
     shadows: &mut Session,
     tracker: &mut Tracker,
 ) {
+    for (index, action) in plan.actions.iter().enumerate() {
+        let (Action::CreateDir { path, .. }
+        | Action::Copy { path, .. }
+        | Action::Delete { path, .. }) = action;
+        tracker.begin(index, path);
+        let is_dir = matches!(
+            action,
+            Action::CreateDir { .. } | Action::Delete { is_dir: true, .. }
+        );
+        let before = (
+            report.files_created + report.dirs_created,
+            report.files_updated,
+            report.files_deleted + report.dirs_deleted,
+            report.errors.len(),
+        );
+        run_action(job, action, stamp, report, shadows, tracker);
+        tracker.end();
+        let tally = FolderTally {
+            created: report.files_created + report.dirs_created - before.0,
+            updated: report.files_updated - before.1,
+            deleted: report.files_deleted + report.dirs_deleted - before.2,
+            failed: report.errors.len() - before.3,
+        };
+        if tally != FolderTally::default() {
+            let entry = report
+                .folders
+                .entry(top_folder(path, is_dir).to_string())
+                .or_default();
+            entry.created += tally.created;
+            entry.updated += tally.updated;
+            entry.deleted += tally.deleted;
+            entry.failed += tally.failed;
+        }
+    }
+    tracker.finish();
+}
+
+/// Carries out one action, recording what happened in `report`.
+#[allow(clippy::too_many_arguments)]
+fn run_action(
+    job: &Job,
+    action: &Action,
+    stamp: &str,
+    report: &mut Report,
+    shadows: &mut Session,
+    tracker: &mut Tracker,
+) {
     let root = |side: Side| -> &Path {
         match side {
             Side::Source => &job.source,
             Side::Destination => &job.destination,
         }
     };
-    for (index, action) in plan.actions.iter().enumerate() {
-        let (Action::CreateDir { path, .. }
-        | Action::Copy { path, .. }
-        | Action::Delete { path, .. }) = action;
-        tracker.begin(index, path);
-        let (path, result) = match action {
-            Action::CreateDir { side, path } => (
-                path,
-                fs::create_dir_all(root(*side).join(path)).map(|()| report.dirs_created += 1),
-            ),
-            Action::Copy { to, path, conflict } => (
-                path,
-                copy(job, *to, path, *conflict, stamp, report, shadows, tracker),
-            ),
-            Action::Delete {
-                side,
-                path,
-                is_dir: true,
-            } => {
-                // Fails when something is still inside, which is right: the
-                // folder holds files this run did not delete.
-                if fs::remove_dir(root(*side).join(path)).is_ok() {
-                    report.dirs_deleted += 1;
-                }
-                tracker.end();
-                continue;
+    let (path, result) = match action {
+        Action::CreateDir { side, path } => (
+            path,
+            fs::create_dir_all(root(*side).join(path)).map(|()| report.dirs_created += 1),
+        ),
+        Action::Copy { to, path, conflict } => (
+            path,
+            copy(job, *to, path, *conflict, stamp, report, shadows, tracker),
+        ),
+        Action::Delete {
+            side,
+            path,
+            is_dir: true,
+        } => {
+            // Fails when something is still inside, which is right: the
+            // folder holds files this run did not delete.
+            if fs::remove_dir(root(*side).join(path)).is_ok() {
+                report.dirs_deleted += 1;
             }
-            Action::Delete {
-                side,
-                path,
-                is_dir: false,
-            } => (path, delete(job, root(*side), path, stamp, report)),
-        };
-        tracker.end();
-        if let Err(e) = result {
-            report.errors.push((path.clone(), e.to_string()));
+            return;
         }
+        Action::Delete {
+            side,
+            path,
+            is_dir: false,
+        } => (path, delete(job, root(*side), path, stamp, report)),
+    };
+    if let Err(e) = result {
+        report.errors.push((path.clone(), e.to_string()));
     }
-    tracker.finish();
 }
 
 #[allow(clippy::too_many_arguments)]

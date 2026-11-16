@@ -40,7 +40,7 @@ const mock = () => {
       if (cmd === 'snapshot') return JSON.parse(JSON.stringify(state));
       if (cmd === 'job_log' && args.name !== 'Documents') return { path: `C:\\logs\\${args.name.toLowerCase()}.log`, entries: [{ at: '2026-11-11 09:00:00', job: args.name, ok: true, text: `only run of ${args.name}`, details: [] }] };
       if (cmd === 'job_log') return { path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\logs\\documents.log', entries: window.logCleared ? [] : [
-        { at: '2026-11-11 16:02:10', job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived, 2 verified; wrote 12 of 12 bytes', details: [] },
+        { at: '2026-11-11 16:02:10', job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived, 2 verified; wrote 12 of 12 bytes', details: [], folders: ['(top folder): 1 updated', 'Invoices: 1 created'] },
         { at: '2026-11-11 15:40:00', job: 'Documents', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: budget.xlsx: The process cannot access the file because it is being used by another process.', 'Failed: notes.txt: checksum mismatch: the copy does not match the source'] },
         { at: '2026-11-11 15:10:00', job: 'Documents', ok: false, text: 'destination folder \\\\nas\\backups\\Documents is not reachable', details: [] },
       ] };
@@ -90,7 +90,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert((await card(1).innerText()).includes('Daily at 02:30'), 'daily cron described');
     assert(await card(1).locator('button', { hasText: 'Run now' }).isDisabled(), 'running job cannot be run again');
     assert((await card(0).innerText()).includes('Checksum verified'), 'verify shown on the card');
-    assert((await card(0).innerText()).includes('Destination snapshot') && (await card(0).innerText()).includes('Shadow copy for files in use') && !(await card(1).innerText()).includes('snapshot'), 'snapshot and shadow copy shown on the card');
+    assert((await card(0).innerText()).includes('Destination snapshot') && (await card(0).innerText()).includes('Shadow copy') && !(await card(1).innerText()).includes('snapshot'), 'snapshot and shadow copy shown on the card');
 
     await page.waitForSelector('#log-list li');
     assert(await page.innerText('#log-title') === 'Log of "Documents"' && await card(0).getAttribute('aria-current') === 'true', 'first job is selected to start with');
@@ -131,6 +131,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     // the log panel at the bottom follows the selected job
     await card(0).locator('h3').click();
     await page.waitForFunction(() => document.querySelectorAll('#log-list > li').length === 3);
+    assert(await page.locator('#log-list > li').first().locator('.folders li').allInnerTexts().then(t => t.join('|')) === '(top folder): 1 updated|Invoices: 1 created', 'log: a line for each subfolder that changed');
     const panel = await page.evaluate(() => { const r = document.getElementById('log').getBoundingClientRect(), j = document.getElementById('jobs').getBoundingClientRect(); return { below: r.top >= j.bottom, inView: r.bottom <= innerHeight + 1, pageScrolls: document.documentElement.scrollHeight > innerHeight }; });
     assert(panel.below && panel.inView && !panel.pageScrolls, 'log panel is under the job list and stays in view: ' + JSON.stringify(panel));
     assert(await page.locator('#log-list > li').count() === 3, 'log lists every run');

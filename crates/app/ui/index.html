@@ -124,7 +124,7 @@
       </label>
 
       <div class="field">
-        <label for="f-source">Source folder</label>
+        <label for="f-source">Source</label>
         <div class="with-button">
           <input id="f-source" required autocomplete="off" spellcheck="false">
           <button type="button" class="browse" data-for="f-source">Browse</button>
@@ -132,7 +132,7 @@
       </div>
 
       <div class="field">
-        <label for="f-destination">Destination folder</label>
+        <label for="f-destination">Destination</label>
         <div class="with-button">
           <input id="f-destination" required autocomplete="off" spellcheck="false">
           <button type="button" class="browse" data-for="f-destination">Browse</button>
@@ -143,9 +143,9 @@
       <fieldset class="field choices">
         <legend>Direction</legend>
         <label><input type="radio" name="mode" value="one-way" checked>
-          <span><b>Backup (one-way)</b><small>The destination is made to match the source.</small></span></label>
+          <span><b>One-way backup</b><small>The destination is made to match the source.</small></span></label>
         <label><input type="radio" name="mode" value="two-way">
-          <span><b>Sync (two-way)</b><small>Changes on either side are carried to the other.</small></span></label>
+          <span><b>Two-way sync</b><small>Changes on either side are carried to the other.</small></span></label>
       </fieldset>
 
       <div class="field">
@@ -180,19 +180,19 @@
       </div>
 
       <fieldset class="field choices">
-        <legend>When a file changes</legend>
+        <legend>Copy method</legend>
         <label><input type="radio" name="copy" value="whole-file" checked>
-          <span><b>Replace the whole file</b></span></label>
+          <span><b>Whole file</b><small>The changed file is copied in full.</small></span></label>
         <label><input type="radio" name="copy" value="delta">
-          <span><b>Copy only the changed parts (delta)</b><small>Best for large files that change a little.</small></span></label>
+          <span><b>Delta</b><small>Only the changed parts are copied. Best for large files that change a little.</small></span></label>
       </fieldset>
 
       <div class="field">
         <label class="check"><input type="checkbox" id="f-archive">
-          <span><b>Keep old versions</b> of files that are overwritten or deleted</span></label>
+          <span><b>Keep old versions</b><small>Files that are overwritten or deleted are moved to an archive first.</small></span></label>
         <div class="sub" id="archive-options">
-          <label>Delete old versions after <input type="number" id="f-retention" min="1" class="num" placeholder="never"> days</label>
-          <label for="f-archive-path">Keep them in</label>
+          <label>Keep for <input type="number" id="f-retention" min="1" class="num" placeholder="always"> days</label>
+          <label for="f-archive-path">Archive folder</label>
           <div class="with-button">
             <input id="f-archive-path" placeholder="Default: a .passivesync folder inside the synced folder" autocomplete="off" spellcheck="false">
             <button type="button" class="browse" data-for="f-archive-path">Browse</button>
@@ -202,14 +202,14 @@
 
       <div class="field">
         <label class="check"><input type="checkbox" id="f-verify">
-          <span><b>Verify copies with a checksum</b><small>Each copy is read back and compared with the original. Slower, and a copy that does not match is reported and never kept.</small></span></label>
+          <span><b>Checksum verify</b><small>Each copy is read back and compared with the original. Slower, and a copy that does not match is reported and never kept.</small></span></label>
       </div>
 
       <div class="field" id="snapshot-field">
         <label class="check"><input type="checkbox" id="f-snapshot">
-          <span><b>Remember what is in the destination</b><small>For large folders and network shares. Runs use a saved snapshot of the destination instead of reading through all of it each time. Only use this when nothing else changes the destination: a change made there by hand is not noticed until the next full check.</small></span></label>
+          <span><b>Destination snapshot</b><small>For large folders and network shares. Runs use a saved snapshot of the destination instead of reading through all of it each time. Only use this when nothing else changes the destination: a change made there by hand is not noticed until the next full check.</small></span></label>
         <div class="sub" id="snapshot-options">
-          <label>Check the destination in full every <input type="number" id="f-snapshot-hours" min="1" value="24" class="num"> hours</label>
+          <label>Full check every <input type="number" id="f-snapshot-hours" min="1" value="24" class="num"> hours</label>
           <small>It is also checked in full when you run the job by hand, and after any run that had an error.</small>
         </div>
         <small id="snapshot-two-way" class="unsupported" hidden>Not available for two-way sync, which has to see changes on both sides.</small>
@@ -218,16 +218,16 @@
       <!-- Windows only: hidden elsewhere. -->
       <div class="field" id="shadow-field" hidden>
         <label class="check"><input type="checkbox" id="f-shadow">
-          <span><b>Use a shadow copy for files that are in use</b><small>When a file cannot be read because another program has it locked, it is copied from a Windows shadow copy of the drive instead. Needs "Run as administrator" in Preferences, and works for local drives, not network shares.</small></span></label>
+          <span><b>Shadow copy</b><small>When a file cannot be read because another program has it locked, it is copied from a Windows shadow copy of the drive instead. Needs "Run as administrator" in Preferences, and works for local drives, not network shares.</small></span></label>
       </div>
 
       <div class="field">
         <label class="check"><input type="checkbox" id="f-deletes" checked>
-          <span><b>Carry deletions across</b><small>When a file is deleted on one side, delete it on the other.</small></span></label>
+          <span><b>Mirror deletions</b><small>When a file is deleted on one side, delete it on the other.</small></span></label>
       </div>
 
       <label class="field">
-        <span>Leave out</span>
+        <span>Exclude</span>
         <textarea id="f-exclude" rows="3" placeholder="*.tmp&#10;node_modules" spellcheck="false"></textarea>
         <small>One pattern per line. Matching files and folders are not synced.</small>
       </label>

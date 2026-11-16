@@ -37,7 +37,14 @@ pub struct Entry {
     /// Files that failed, or 1 when the run could not start at all.
     #[serde(default)]
     pub errors: u64,
+    /// One line per top-level subfolder where something changed or failed,
+    /// such as "Photos: 3 created, 1 updated".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
+
+/// Name shown for files directly in the job's folder.
+const TOP_FOLDER: &str = "(top folder)";
 
 impl Entry {
     /// Describes a finished run. The flag says whether the run is worth
@@ -47,6 +54,18 @@ impl Entry {
             Ok(report) => (report.changes() as u64, report.errors.len() as u64),
             Err(_) => (0, 1),
         };
+        let mut folders: Vec<String> = match result {
+            Ok(report) => report
+                .folders
+                .iter()
+                .map(|(name, tally)| {
+                    let name = if name.is_empty() { TOP_FOLDER } else { name };
+                    format!("{name}: {}", tally.summary())
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        cap(&mut folders);
         let (ok, text, mut details, notable) = match result {
             Ok(report) => {
                 let mut details: Vec<String> = Vec::new();
@@ -71,11 +90,7 @@ impl Entry {
             }
             Err(error) => (false, error.clone(), Vec::new(), true),
         };
-        if details.len() > MAX_DETAILS {
-            let more = details.len() - MAX_DETAILS;
-            details.truncate(MAX_DETAILS);
-            details.push(format!("…and {more} more"));
-        }
+        cap(&mut details);
         let entry = Entry {
             at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             job: job.to_string(),
@@ -84,13 +99,27 @@ impl Entry {
             details,
             changes,
             errors,
+            folders,
         };
         (entry, notable)
     }
 
     /// Whether this is the same failure as `earlier`, happening again.
     pub fn repeats(&self, earlier: &Entry) -> bool {
-        !self.ok && !earlier.ok && self.text == earlier.text && self.details == earlier.details
+        !self.ok
+            && !earlier.ok
+            && self.text == earlier.text
+            && self.details == earlier.details
+            && self.folders == earlier.folders
+    }
+}
+
+/// Keeps a list of lines for one run to a readable length.
+fn cap(lines: &mut Vec<String>) {
+    if lines.len() > MAX_DETAILS {
+        let more = lines.len() - MAX_DETAILS;
+        lines.truncate(MAX_DETAILS);
+        lines.push(format!("…and {more} more"));
     }
 }
 
@@ -176,6 +205,7 @@ mod tests {
             details: vec!["Failed: a.txt: locked".into()],
             changes: n as u64,
             errors: 1,
+            folders: vec![],
         }
     }
 

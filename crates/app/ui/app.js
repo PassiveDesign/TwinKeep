@@ -129,6 +129,12 @@ function render() {
   $("no-activity").hidden = snapshot.activity.length > 0;
 }
 
+// One line per subfolder of the job where the run changed something.
+function folderList(folders) {
+  if (!folders || folders.length === 0) return null;
+  return h("ul", { class: "details folders" }, ...folders.map((line) => h("li", {}, line)));
+}
+
 function detailList(details) {
   if (!details || details.length === 0) return null;
   return h("ul", { class: "details" }, ...details.map((line) => h("li", {}, line)));
@@ -340,8 +346,8 @@ function jobCard(view) {
   }
   if (job.verify) chips.push("Checksum verified");
   if (job.snapshot?.enabled && !twoWay) chips.push("Destination snapshot");
-  if (job.shadow_copy && snapshot.platform === "windows") chips.push("Shadow copy for files in use");
-  if (!job.propagate_deletes) chips.push("Deletions not carried across");
+  if (job.shadow_copy && snapshot.platform === "windows") chips.push("Shadow copy");
+  if (!job.propagate_deletes) chips.push("Deletions not mirrored");
 
   const isSelected = job.name === selected;
   const card = h(
@@ -565,6 +571,7 @@ function drawLog() {
         { class: entry.ok ? "" : "failed" },
         h("span", { class: "when" }, entry.at),
         h("span", { class: entry.ok ? "" : "bad" }, entry.text),
+        folderList(entry.folders),
         detailList(entry.details),
       ),
     ),

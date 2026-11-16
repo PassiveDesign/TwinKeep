@@ -62,7 +62,8 @@ Each job in the list shows:
 Around the list:
 
 - **The log panel** at the bottom shows the past runs of the selected job,
-  with every file that failed, and can be filtered to errors only. Click a
+  with a line for each subfolder the run changed (such as
+  `Photos: 3 created, 1 updated`), every file that failed, and can be filtered to errors only. Click a
   job to select it. Logs are kept on disk, so they survive a restart.
 - **Export** saves every job to a file, and **Import** adds the jobs from
   such a file (or from another computer's `config.toml`). Imported jobs
@@ -345,8 +346,10 @@ file, not with replacing one that is locked on the other side.
 
 **Logs.** Each job has a log file in a `logs` folder beside the config file,
 one JSON object per line. Runs that changed files, runs that failed, and runs
-started by hand are logged, with a line for every file that failed, was
-skipped, or was in conflict. A failure that only repeats the one before is
+started by hand are logged, with a line for each top-level subfolder where
+something changed or failed (files directly in the job's folder are listed as
+`(top folder)`), and a line for every file that failed, was skipped, or was in
+conflict. A failure that only repeats the one before is
 logged once. A log is trimmed when it passes 512 KB.
 
 **Jobs at the same time.** At most `max_parallel_jobs` runs go at once,

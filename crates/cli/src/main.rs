@@ -360,7 +360,7 @@ fn real_main() -> Result<()> {
                     if entry.ok { "ok    " } else { "FAILED" },
                     entry.text
                 );
-                for line in &entry.details {
+                for line in entry.folders.iter().chain(&entry.details) {
                     println!("    {line}");
                 }
             }

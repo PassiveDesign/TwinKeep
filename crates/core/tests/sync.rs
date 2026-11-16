@@ -699,3 +699,33 @@ fn a_run_reports_its_progress() {
     run_job_with(&f.job, &f.state, dry, &|_| *quiet.borrow_mut() += 1).unwrap();
     assert_eq!(*quiet.borrow(), 0);
 }
+
+#[test]
+fn a_run_is_broken_down_by_subfolder() {
+    use passivesync_core::joblog::Entry;
+
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("top.txt"), "t", 1_000);
+    write(f.src("Photos/2024/a.jpg"), "a", 1_000);
+    write(f.src("Photos/b.jpg"), "b", 1_000);
+    write(f.src("Music/c.mp3"), "c", 1_000);
+    write(f.dst("Old/gone.txt"), "x", 1_000);
+    write(f.dst("Music/stale.mp3"), "s", 1_000);
+    write(f.dst("Photos/b.jpg"), "old", 900);
+    let report = f.run();
+
+    let (entry, _) = Entry::from_run("test", &Ok(report));
+    assert_eq!(
+        entry.folders,
+        vec![
+            "(top folder): 1 created",
+            "Music: 1 created, 1 deleted",
+            "Old: 2 deleted",
+            "Photos: 2 created, 1 updated",
+        ]
+    );
+
+    // A run with nothing to do lists no folders.
+    let (quiet, _) = Entry::from_run("test", &Ok(f.run()));
+    assert!(quiet.folders.is_empty());
+}
