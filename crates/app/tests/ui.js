@@ -20,7 +20,7 @@ const mock = () => {
       last: { at: back(5), job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived; wrote 12 of 12 bytes', details: [], changes: 2, errors: 0 } },
     { job: { name: 'Projects', source: 'C:\\Projects', destination: 'D:\\Mirror\\Projects', enabled: true, mode: 'two-way',
         trigger: { type: 'cron', expression: '0 30 2 * * *' }, copy: 'whole-file', propagate_deletes: true, archive: { enabled: false }, verify: false },
-      running: true, retry: null, last: null, folder: null },
+      running: true, progress: { phase: 'syncing', percent: 42, current: 'src\\engine\\plan.rs', done: 118, total: 2340 }, retry: null, last: null, folder: null },
     { job: { name: 'Photos', source: 'C:\\Photos', destination: 'E:\\Photos', enabled: false, mode: 'one-way',
         trigger: { type: 'interval', every_secs: 300 }, copy: 'whole-file', propagate_deletes: false, archive: { enabled: false }, verify: false },
       running: false, retry: null, folder: { stats: null, error: 'reading C:\\Photos: not found' },
@@ -70,7 +70,7 @@ const mock = () => {
       if (cmd === 'set_enabled') state.jobs.find(j => j.job.name === args.name).job.enabled = args.enabled;
       setTimeout(onChanged, 0);
     } },
-    event: { listen: async (_n, fn) => { onChanged = fn; } },
+    event: { listen: async (n, fn) => { if (n === 'changed') onChanged = fn; else window.fire = (payload) => fn({ payload }); } },
   };
 };
 const shot = (page, name) => (out ? page.screenshot({ path: path.join(out, `${name}.png`) }) : null);
@@ -98,6 +98,16 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     const status = (n) => card(n).locator('h3 + .status').innerText();
     assert(await status(0) === 'Up to date. Watching for changes.', 'status: up to date: ' + await status(0));
     assert(await status(1) === 'Running now…', 'status: running');
+    // the progress bar of a running job
+    const bar = card(1).locator('.progress progress'), barText = () => card(1).locator('.progress-text').innerText();
+    assert(await page.locator('.progress').count() === 1, 'only the running job has a progress bar');
+    assert(await bar.evaluate(el => el.value) === 42 && (await barText()).includes('42% · 118 of 2,340') && (await barText()).includes('src\\engine\\plan.rs'), 'progress: percentage, count and current file: ' + await barText());
+    await page.evaluate(() => { window.marked = document.querySelectorAll('.job')[1]; window.fire({ job: 'Projects', progress: { phase: 'syncing', percent: 77, current: 'docs\\guide.md', done: 1802, total: 2340 } }); });
+    assert(await bar.evaluate(el => el.value) === 77 && (await barText()).includes('77% · 1,802 of 2,340') && (await barText()).includes('docs\\guide.md'), 'progress: follows the run: ' + await barText());
+    assert(await page.evaluate(() => window.marked === document.querySelectorAll('.job')[1]), 'progress: the list is not redrawn for it');
+    await page.evaluate(() => window.fire({ job: 'Projects', progress: { phase: 'scanning', percent: 0, current: null, done: 0, total: 0 } }));
+    assert(await bar.evaluate(el => el.matches(':indeterminate')) && (await barText()).includes('Checking the folders'), 'progress: undecided while the folders are read');
+    await page.evaluate(() => window.fire({ job: 'Projects', progress: { phase: 'syncing', percent: 42, current: 'src\\engine\\plan.rs', done: 118, total: 2340 } }));
     assert((await status(2)).startsWith('Turned off'), 'status: off');
     assert((await status(3)).includes('Failed 3 times in a row. Waiting before the next try, at 15:02:00.'), 'status: back-off is shown');
     await card(2).locator('.switch input').check();

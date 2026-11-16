@@ -275,6 +275,54 @@ function folderFact(job, folder) {
   return section;
 }
 
+// The bar under a running job's status. It is rough: it follows the size of
+// the files to copy, and stays undecided while the folders are being read.
+function progressBlock(view) {
+  const block = h(
+    "div",
+    { class: "progress" },
+    h("progress", { max: 100, "aria-label": `Progress of ${view.job.name}` }),
+    h(
+      "div",
+      { class: "progress-text" },
+      h("span", { class: "progress-figures" }),
+      h("span", { class: "progress-file" }),
+    ),
+  );
+  block.dataset.job = view.job.name;
+  paintProgress(block, view.progress);
+  return block;
+}
+
+function paintProgress(block, progress) {
+  const bar = block.querySelector("progress");
+  const figures = block.querySelector(".progress-figures");
+  const file = block.querySelector(".progress-file");
+  if (!progress || progress.phase === "scanning") {
+    bar.removeAttribute("value"); // undecided: the bar sweeps instead
+    figures.textContent = progress ? "Checking the folders for changes…" : "Starting…";
+    file.textContent = "";
+    file.title = "";
+    return;
+  }
+  bar.value = progress.percent;
+  figures.textContent =
+    `${progress.percent}% · ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`;
+  file.textContent = progress.current ?? (progress.total ? "Finishing…" : "Nothing to change");
+  file.title = progress.current ?? "";
+}
+
+// A run moved along: update that job's bar where it stands, so the list is
+// not redrawn several times a second under someone using it.
+function onProgress({ job, progress }) {
+  const view = snapshot.jobs.find((v) => v.job.name === job);
+  if (!view) return;
+  view.progress = progress;
+  const block = [...document.querySelectorAll(".progress")].find((el) => el.dataset.job === job);
+  if (block) paintProgress(block, progress);
+  else if (!view.running) refresh();
+}
+
 function jobCard(view) {
   const { job, running, last, folder } = view;
   const twoWay = job.mode === "two-way";
@@ -316,6 +364,7 @@ function jobCard(view) {
       { class: "job-main" },
       h("h3", {}, job.name),
       statusLine(view),
+      running && progressBlock(view),
       h(
         "div",
         { class: "paths" },
@@ -828,6 +877,7 @@ listen("changed", () => {
   refresh();
   loadLog(); // keeps the log panel up to date
 });
+listen("progress", (event) => onProgress(event.payload));
 refresh();
 // "5 minutes ago" goes stale on its own, so redraw the list now and then,
 // but not under someone who is using it.

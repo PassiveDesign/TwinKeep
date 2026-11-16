@@ -14,6 +14,7 @@ use crate::exec;
 use crate::job::{Job, SyncMode};
 use crate::plan;
 use crate::platform::LowPriority;
+use crate::progress::{Progress, Tracker, ACTION_COST};
 use crate::scan::scan;
 use crate::settings::Settings;
 use crate::snapshot;
@@ -98,6 +99,18 @@ pub struct RunOptions {
 /// Two runs of the same job never overlap within one process: the second
 /// waits for the first. So a manual run and a triggered run cannot collide.
 pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Report> {
+    run_job_with(job, state_dir, options, &|_| {})
+}
+
+/// As `run_job`, telling `on_progress` how far along the run is: once when
+/// it starts reading the folders, then as it works through the changes.
+/// A dry run reports nothing.
+pub fn run_job_with(
+    job: &Job,
+    state_dir: &Path,
+    options: RunOptions,
+    on_progress: &dyn Fn(&Progress),
+) -> Result<Report> {
     job.validate()?;
     let lock = job_lock(&job.name);
     let _running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -129,6 +142,9 @@ pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Repor
         }
     }
 
+    if !options.dry_run {
+        on_progress(&Progress::scanning());
+    }
     let excludes = job.exclude_set()?;
     let scan_destination = || -> Result<_> {
         if job.destination.is_dir() {
@@ -198,7 +214,24 @@ pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Repor
         return Ok(report);
     }
 
-    exec::execute(job, &plan, &archive::new_stamp(), &mut report);
+    // A copy counts for the size of the file it reads, on top of the
+    // fixed amount every action counts for.
+    let weights = plan
+        .actions
+        .iter()
+        .map(|action| match action {
+            plan::Action::Copy { to, path, .. } => {
+                let from = match to {
+                    plan::Side::Destination => &source,
+                    plan::Side::Source => &destination,
+                };
+                ACTION_COST + from.get(path).map_or(0, |entry| entry.size)
+            }
+            _ => ACTION_COST,
+        })
+        .collect();
+    let mut tracker = Tracker::new(on_progress, weights);
+    exec::execute_tracked(job, &plan, &archive::new_stamp(), &mut report, &mut tracker);
 
     if !job.uses_snapshot() {
         // A picture left from when the option was on would be out of date

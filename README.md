@@ -47,6 +47,11 @@ Each job in the list shows:
   for, running, turned off, paused, or what went wrong. A real-time job that
   fails says how many times in a row and when it will try again (see
   [Failsafes](#how-it-behaves)).
+- **A progress bar** while it runs, with a rough percentage, how many of the
+  changes are done, and the file being worked on. The percentage follows the
+  size of the files to copy, so one large file moves it steadily instead of
+  holding it still. While the folders are still being read, before the job
+  knows what there is to do, the bar sweeps instead.
 - **Last run**: how long ago, how many files and folders it changed, and how
   many errors it had. This is read from the job's log, so it is there after a
   restart.
@@ -414,7 +419,6 @@ Not built yet:
 
 - Starting with the computer, and running as a background service.
 - Code-signing the installer, and publishing it as a GitHub release.
-- Progress while a run is going.
 - A full audit that compares every file on both sides by checksum.
 - Restoring a file from the archive through the app.
 - Cached block checksums, so delta copies need not read the destination.

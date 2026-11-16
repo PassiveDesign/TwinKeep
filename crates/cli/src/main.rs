@@ -298,7 +298,7 @@ fn real_main() -> Result<()> {
             // repeating is logged once.
             let last: Mutex<HashMap<String, joblog::Entry>> = Mutex::default();
             runner::run_all(&config, &state_dir, &stop, &|event| match event {
-                Event::Started(_) => {}
+                Event::Started(_) | Event::Progress(..) => {}
                 Event::Finished(job, result) => {
                     match result {
                         Ok(report) => {

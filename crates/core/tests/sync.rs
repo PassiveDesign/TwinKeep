@@ -653,3 +653,49 @@ fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
         "held by another program"
     );
 }
+
+#[test]
+fn a_run_reports_its_progress() {
+    use passivesync_core::{run_job_with, Phase, Progress};
+    use std::cell::RefCell;
+
+    let f = Fixture::new(SyncMode::OneWay);
+    // Large enough to be copied in pieces, so progress moves within the file.
+    write(f.src("big.bin"), vec![7u8; 20 * 1024 * 1024], 1_000);
+    write(f.src("notes/a.txt"), "a", 1_000);
+    write(f.dst("gone.txt"), "old", 1_000);
+
+    let seen: RefCell<Vec<Progress>> = RefCell::default();
+    let report = run_job_with(&f.job, &f.state, RunOptions::default(), &|p| {
+        seen.borrow_mut().push(p.clone())
+    })
+    .unwrap();
+    assert_eq!(report.errors, vec![]);
+    assert_eq!(fs::read(f.dst("big.bin")).unwrap().len(), 20 * 1024 * 1024);
+
+    let seen = seen.into_inner();
+    assert_eq!(seen[0], Progress::scanning());
+    let last = seen.last().unwrap();
+    assert_eq!(
+        (last.phase, last.percent, &last.current),
+        (Phase::Syncing, 100, &None)
+    );
+    assert_eq!(last.done, last.total);
+    assert!(last.total >= 3, "{last:?}");
+    // It never goes backwards, and names what it is working on. Which
+    // steps in between get reported depends on how fast the disk is.
+    assert!(seen
+        .windows(2)
+        .all(|pair| pair[0].percent <= pair[1].percent));
+    assert!(seen.iter().any(|p| p.current.is_some()), "{seen:?}");
+
+    // A preview changes nothing and reports nothing.
+    write(f.src("more.txt"), "m", 2_000);
+    let quiet = RefCell::new(0);
+    let dry = RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    };
+    run_job_with(&f.job, &f.state, dry, &|_| *quiet.borrow_mut() += 1).unwrap();
+    assert_eq!(*quiet.borrow(), 0);
+}

@@ -12,6 +12,7 @@ pub mod job;
 pub mod joblog;
 pub mod plan;
 pub mod platform;
+pub mod progress;
 pub mod runner;
 pub mod scan;
 pub mod settings;
@@ -20,8 +21,9 @@ pub mod snapshot;
 pub mod state;
 
 pub use config::Config;
-pub use engine::{run_job, Report, RunOptions};
+pub use engine::{run_job, run_job_with, Report, RunOptions};
 pub use job::{ArchivePolicy, CopyMode, Job, SnapshotPolicy, SyncMode, Trigger};
+pub use progress::{Phase, Progress};
 pub use settings::{Colourway, Settings, Theme};
 
 /// Folder PassiveSync keeps inside a synced root for its own files

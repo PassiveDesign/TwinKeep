@@ -23,7 +23,10 @@ use passivesync_core::runner::{self, Event};
 use passivesync_core::scan::{self, FolderStats};
 use passivesync_core::snapshot;
 use passivesync_core::state::State;
-use passivesync_core::{config, engine, run_job, Config, Job, Report, RunOptions, Settings, Theme};
+use passivesync_core::{
+    config, engine, run_job, run_job_with, Config, Job, Progress, Report, RunOptions, Settings,
+    Theme,
+};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -68,6 +71,8 @@ struct Inner {
 #[derive(Clone, Default, Serialize)]
 struct Status {
     running: bool,
+    /// How far along the run under way is.
+    progress: Option<Progress>,
     last: Option<Entry>,
     /// Set while a failing real-time job waits to try again.
     retry: Option<Retry>,
@@ -92,10 +97,18 @@ struct Folder {
 struct JobView {
     job: Job,
     running: bool,
+    progress: Option<Progress>,
     last: Option<Entry>,
     retry: Option<Retry>,
     /// `None` until the folder has been measured.
     folder: Option<Folder>,
+}
+
+/// Sent to the window as a run moves along.
+#[derive(Clone, Serialize)]
+struct JobProgress<'a> {
+    job: &'a str,
+    progress: &'a Progress,
 }
 
 /// Everything the window shows, in one call.
@@ -126,7 +139,18 @@ impl App {
         let mut inner = self.lock();
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = true;
+        status.progress = None;
         status.retry = None;
+    }
+
+    /// Notes how far a run has got and tells the window, which updates the
+    /// one bar instead of drawing everything again.
+    fn progress(&self, handle: &AppHandle, job: &str, progress: &Progress) {
+        let mut inner = self.lock();
+        let status = inner.status.entry(job.to_string()).or_default();
+        status.progress = Some(progress.clone());
+        drop(inner);
+        let _ = handle.emit("progress", JobProgress { job, progress });
     }
 
     /// Records a finished run in the job's status, and in the Activity view
@@ -146,6 +170,7 @@ impl App {
         }
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = false;
+        status.progress = None;
         let repeat = status.last.as_ref().is_some_and(|last| entry.repeats(last));
         status.last = Some(entry.clone());
         if manual || (notable && !repeat) {
@@ -285,6 +310,10 @@ fn restart_runner(handle: &AppHandle) {
                     failures,
                     after,
                 } => app.retrying(&job.name, failures, after),
+                Event::Progress(job, progress) => {
+                    app.progress(&handle, &job.name, progress);
+                    return;
+                }
             }
             changed(&handle);
         });
@@ -304,6 +333,7 @@ fn snapshot(app: Shared) -> Snapshot {
                 JobView {
                     job: job.clone(),
                     running: status.running,
+                    progress: status.progress,
                     last: status.last,
                     retry: status.retry,
                     folder: inner.folders.get(&job.name).cloned(),
@@ -448,7 +478,10 @@ fn run_now(handle: AppHandle, app: Shared, name: String, force: bool) -> Result<
             force,
             full_scan: true,
         };
-        let result = run_job(&job, &app.state_dir, options).map_err(text);
+        let result = run_job_with(&job, &app.state_dir, options, &|progress| {
+            app.progress(&handle, &job.name, progress)
+        })
+        .map_err(text);
         app.finished(&job.name, &result, true);
         changed(&handle);
     });
