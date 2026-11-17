@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use passivesync_core::catalogue;
 use passivesync_core::runner::Event;
 use passivesync_core::{
     joblog, run_job, runner, snapshot, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions,
@@ -53,12 +54,25 @@ enum Command {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
+    /// Catalogue a job's source folder: file types, sizes, ages, largest
+    /// files, duplicates and names other systems may refuse.
+    Catalogue {
+        name: String,
+        /// Find files in the last catalogue instead of building a new one.
+        /// Words must all appear in the path; a word like `.pdf` matches
+        /// the extension.
+        #[arg(long, value_name = "WORDS")]
+        search: Option<String>,
+        /// Print the figures as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
 enum JobCommand {
     /// Add a job.
-    Add(AddJob),
+    Add(Box<AddJob>),
     /// List jobs.
     List,
     /// Write every job to a file, to back them up or move them.
@@ -133,6 +147,21 @@ struct AddJob {
     /// Glob pattern to leave out. Repeat for more.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
+    /// Glob pattern for the files to sync; others are left out. Repeat for
+    /// more.
+    #[arg(long, value_name = "GLOB")]
+    include: Vec<String>,
+    /// When a file's size matches but its time does not, compare contents
+    /// before copying it. Always done on a job's first run.
+    #[arg(long)]
+    compare_contents: bool,
+    /// Stop instead of deleting more than this percentage of a side's files
+    /// in one run (applies from 10 deletions up).
+    #[arg(long, value_name = "PERCENT")]
+    max_delete_percent: Option<u8>,
+    /// Most kilobytes per second to copy.
+    #[arg(long, value_name = "KB_PER_SEC")]
+    bandwidth_limit: Option<u32>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -298,7 +327,7 @@ fn real_main() -> Result<()> {
             // repeating is logged once.
             let last: Mutex<HashMap<String, joblog::Entry>> = Mutex::default();
             runner::run_all(&config, &state_dir, &stop, &|event| match event {
-                Event::Started(_) => {}
+                Event::Started(_) | Event::Progress(..) => {}
                 Event::Finished(job, result) => {
                     match result {
                         Ok(report) => {
@@ -338,6 +367,27 @@ fn real_main() -> Result<()> {
                 ),
             })?;
         }
+        Command::Catalogue { name, search, json } => {
+            let job = find(&config, &name)?;
+            if let Some(query) = search {
+                let cat = catalogue::load(&state_dir, &job.name).ok_or_else(|| {
+                    anyhow!("no catalogue yet; run `passivesync catalogue \"{name}\"` first")
+                })?;
+                let (rows, found) = cat.search(&query, 200);
+                for row in &rows {
+                    println!("{:>10}  {}", size_text(row.size), row.path);
+                }
+                println!("{found} found (catalogue built {})", cat.built_at);
+                return Ok(());
+            }
+            let cat = catalogue::build(&job, &|_| {})?;
+            catalogue::save(&state_dir, &cat)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&cat.summary)?);
+            } else {
+                print_catalogue(&cat);
+            }
+        }
         Command::Log {
             name,
             errors,
@@ -360,13 +410,83 @@ fn real_main() -> Result<()> {
                     if entry.ok { "ok    " } else { "FAILED" },
                     entry.text
                 );
-                for line in &entry.details {
+                for line in entry.folders.iter().chain(&entry.details) {
                     println!("    {line}");
                 }
             }
         }
     }
     Ok(())
+}
+
+fn size_text(bytes: u64) -> String {
+    let units = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{value:.1} {}", units[unit])
+    }
+}
+
+fn print_catalogue(cat: &catalogue::Catalogue) {
+    let s = &cat.summary;
+    println!(
+        "{}: {} files, {} folders, {} (built {} in {:.1}s)",
+        cat.job,
+        s.files,
+        s.folders,
+        size_text(s.bytes),
+        cat.built_at,
+        cat.took_ms as f64 / 1000.0
+    );
+    let table = |title: &str, groups: &[catalogue::Group], rows: usize| {
+        println!("\n{title}");
+        for g in groups.iter().filter(|g| g.files > 0).take(rows) {
+            let name = if g.name.is_empty() { "(none)" } else { &g.name };
+            println!(
+                "  {name:<24} {:>8} files  {:>10}",
+                g.files,
+                size_text(g.bytes)
+            );
+        }
+    };
+    table("By kind", &s.kinds, 20);
+    table("By extension", &s.extensions, 15);
+    table("By size", &s.sizes, 10);
+    table("By last modified", &s.ages, 10);
+    table("By top folder", &s.folders_by_size, 15);
+    println!("\nLargest files");
+    for f in s.largest.iter().take(10) {
+        println!("  {:>10}  {}", size_text(f.size), f.path);
+    }
+    if !s.duplicates.is_empty() {
+        println!(
+            "\nDuplicates: {} could be freed. Biggest sets:",
+            size_text(s.duplicate_bytes)
+        );
+        for d in s.duplicates.iter().take(10) {
+            println!("  {} x {}", d.paths.len(), size_text(d.size));
+            for p in &d.paths {
+                println!("      {p}");
+            }
+        }
+    }
+    let p = &s.problems;
+    if p.long_paths + p.bad_names + p.case_clashes > 0 {
+        println!("\nNames that may cause trouble");
+        println!("  {} paths too long for Windows", p.long_paths);
+        println!("  {} names Windows does not allow", p.bad_names);
+        println!("  {} names that differ only by case", p.case_clashes);
+    }
+    if s.unreadable > 0 {
+        println!("\n{} items could not be read", s.unreadable);
+    }
 }
 
 impl AddJob {
@@ -404,6 +524,10 @@ impl AddJob {
                 retention_days: self.archive_retention_days,
             },
             exclude: self.exclude,
+            include: self.include,
+            compare_contents: self.compare_contents,
+            max_delete_percent: self.max_delete_percent,
+            bandwidth_limit_kbps: self.bandwidth_limit,
             verify: self.verify,
             snapshot: SnapshotPolicy {
                 enabled: self.snapshot,

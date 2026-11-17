@@ -35,6 +35,10 @@ fn realtime_job(root: &Path) -> Job {
         verify: false,
         snapshot: Default::default(),
         shadow_copy: false,
+        compare_contents: false,
+        max_delete_percent: None,
+        bandwidth_limit_kbps: None,
+        include: vec![],
     }
 }
 
@@ -54,7 +58,7 @@ fn with_runner(
     let seen: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
     let record = |event: Event| {
         let item = match event {
-            Event::Started(_) => return,
+            Event::Started(_) | Event::Progress(..) => return,
             Event::Finished(_, result) => Seen::Finished {
                 ok: result.as_ref().is_ok_and(|r| r.errors.is_empty()),
             },

@@ -17,13 +17,17 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+use passivesync_core::catalogue::{self, Catalogue, FileRow, Summary};
 use passivesync_core::config::Import;
 use passivesync_core::joblog::{self, Entry};
 use passivesync_core::runner::{self, Event};
 use passivesync_core::scan::{self, FolderStats};
 use passivesync_core::snapshot;
 use passivesync_core::state::State;
-use passivesync_core::{config, engine, run_job, Config, Job, Report, RunOptions, Settings, Theme};
+use passivesync_core::{
+    config, engine, run_job, run_job_with, Config, Job, Progress, Report, RunOptions, Settings,
+    Theme,
+};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -44,6 +48,10 @@ struct App {
     admin_notice: Option<String>,
     /// Asks the background measurer for a job's folder figures.
     measure_tx: Mutex<Option<Sender<String>>>,
+    /// Catalogues read from disk or just built, by job name.
+    catalogues: Mutex<HashMap<String, Arc<Catalogue>>>,
+    /// Jobs whose catalogue is being built now.
+    cataloguing: Mutex<HashSet<String>>,
     inner: Mutex<Inner>,
 }
 
@@ -68,6 +76,8 @@ struct Inner {
 #[derive(Clone, Default, Serialize)]
 struct Status {
     running: bool,
+    /// How far along the run under way is.
+    progress: Option<Progress>,
     last: Option<Entry>,
     /// Set while a failing real-time job waits to try again.
     retry: Option<Retry>,
@@ -92,10 +102,18 @@ struct Folder {
 struct JobView {
     job: Job,
     running: bool,
+    progress: Option<Progress>,
     last: Option<Entry>,
     retry: Option<Retry>,
     /// `None` until the folder has been measured.
     folder: Option<Folder>,
+}
+
+/// Sent to the window as a run moves along.
+#[derive(Clone, Serialize)]
+struct JobProgress<'a> {
+    job: &'a str,
+    progress: &'a Progress,
 }
 
 /// Everything the window shows, in one call.
@@ -126,7 +144,18 @@ impl App {
         let mut inner = self.lock();
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = true;
+        status.progress = None;
         status.retry = None;
+    }
+
+    /// Notes how far a run has got and tells the window, which updates the
+    /// one bar instead of drawing everything again.
+    fn progress(&self, handle: &AppHandle, job: &str, progress: &Progress) {
+        let mut inner = self.lock();
+        let status = inner.status.entry(job.to_string()).or_default();
+        status.progress = Some(progress.clone());
+        drop(inner);
+        let _ = handle.emit("progress", JobProgress { job, progress });
     }
 
     /// Records a finished run in the job's status, and in the Activity view
@@ -146,6 +175,7 @@ impl App {
         }
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = false;
+        status.progress = None;
         let repeat = status.last.as_ref().is_some_and(|last| entry.repeats(last));
         status.last = Some(entry.clone());
         if manual || (notable && !repeat) {
@@ -217,8 +247,8 @@ fn start_measurer(handle: &AppHandle) {
             };
             let Some(job) = job else { continue };
             let measured = job
-                .exclude_set()
-                .and_then(|excludes| scan::measure(&job.source, &excludes));
+                .filter()
+                .and_then(|filter| scan::measure(&job.source, &filter));
             let folder = match measured {
                 Ok(stats) => Folder {
                     stats: Some(stats),
@@ -285,6 +315,10 @@ fn restart_runner(handle: &AppHandle) {
                     failures,
                     after,
                 } => app.retrying(&job.name, failures, after),
+                Event::Progress(job, progress) => {
+                    app.progress(&handle, &job.name, progress);
+                    return;
+                }
             }
             changed(&handle);
         });
@@ -304,6 +338,7 @@ fn snapshot(app: Shared) -> Snapshot {
                 JobView {
                     job: job.clone(),
                     running: status.running,
+                    progress: status.progress,
                     last: status.last,
                     retry: status.retry,
                     folder: inner.folders.get(&job.name).cloned(),
@@ -394,11 +429,113 @@ fn delete_job(handle: AppHandle, app: Shared, name: String) -> Result<(), String
         // A later job of the same name must not inherit this one's memory.
         let _ = std::fs::remove_file(State::file(&app.state_dir, &name));
         snapshot::forget(&app.state_dir, &name);
+        catalogue::forget(&app.state_dir, &name);
+        app.catalogues
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&name);
         let _ = joblog::clear(&app.log_dir, &name);
     }
     restart_runner(&handle);
     changed(&handle);
     Ok(())
+}
+
+/// A catalogue as the window shows it: the figures, without the file list.
+#[derive(Serialize)]
+struct CatalogueView {
+    job: String,
+    root: String,
+    built_at: String,
+    took_ms: u64,
+    summary: Summary,
+}
+
+impl CatalogueView {
+    fn of(cat: &Catalogue) -> CatalogueView {
+        CatalogueView {
+            job: cat.job.clone(),
+            root: cat.root.display().to_string(),
+            built_at: cat.built_at.clone(),
+            took_ms: cat.took_ms,
+            summary: cat.summary.clone(),
+        }
+    }
+}
+
+/// Sent to the window while a catalogue is built.
+#[derive(Clone, Serialize)]
+struct CatalogueProgress<'a> {
+    job: &'a str,
+    progress: &'a Progress,
+}
+
+fn cached_catalogue(app: &App, name: &str) -> Option<Arc<Catalogue>> {
+    let mut cache = app.catalogues.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(cat) = cache.get(name) {
+        return Some(cat.clone());
+    }
+    let cat = Arc::new(catalogue::load(&app.state_dir, name)?);
+    cache.insert(name.to_string(), cat.clone());
+    Some(cat)
+}
+
+/// The job's last catalogue, if it has one.
+#[tauri::command(async)]
+fn catalogue(app: Shared, name: String) -> Option<CatalogueView> {
+    cached_catalogue(&app, &name).map(|cat| CatalogueView::of(&cat))
+}
+
+/// Reads the job's source folder and catalogues it. Takes a while for a
+/// large folder, so it reports progress as it goes.
+#[tauri::command(async)]
+fn build_catalogue(handle: AppHandle, app: Shared, name: String) -> Result<CatalogueView, String> {
+    let job = find_job(&app, &name)?;
+    if !app
+        .cataloguing
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(name.clone())
+    {
+        return Err("This job's catalogue is already being built.".to_string());
+    }
+    let result = catalogue::build(&job, &|progress| {
+        let _ = handle.emit(
+            "catalogue-progress",
+            CatalogueProgress {
+                job: &name,
+                progress,
+            },
+        );
+    });
+    app.cataloguing
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&name);
+    let cat = result.map_err(text)?;
+    if let Err(error) = catalogue::save(&app.state_dir, &cat) {
+        log::warn!("could not save the catalogue: {error:#}");
+    }
+    let view = CatalogueView::of(&cat);
+    app.catalogues
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(name, Arc::new(cat));
+    Ok(view)
+}
+
+#[derive(Serialize)]
+struct Found {
+    rows: Vec<FileRow>,
+    found: usize,
+}
+
+/// Files in the job's last catalogue whose path has every word of `query`.
+#[tauri::command(async)]
+fn search_catalogue(app: Shared, name: String, query: String) -> Result<Found, String> {
+    let cat = cached_catalogue(&app, &name).ok_or("This job has no catalogue yet.")?;
+    let (rows, found) = cat.search(&query, 200);
+    Ok(Found { rows, found })
 }
 
 #[tauri::command(async)]
@@ -448,7 +585,10 @@ fn run_now(handle: AppHandle, app: Shared, name: String, force: bool) -> Result<
             force,
             full_scan: true,
         };
-        let result = run_job(&job, &app.state_dir, options).map_err(text);
+        let result = run_job_with(&job, &app.state_dir, options, &|progress| {
+            app.progress(&handle, &job.name, progress)
+        })
+        .map_err(text);
         app.finished(&job.name, &result, true);
         changed(&handle);
     });
@@ -693,6 +833,8 @@ fn main() {
     let app = Arc::new(App {
         admin_notice,
         measure_tx: Mutex::new(None),
+        catalogues: Mutex::default(),
+        cataloguing: Mutex::default(),
         state_dir: config::state_dir(&config_path),
         log_dir: joblog::log_dir(&config_path),
         config_path,
@@ -724,7 +866,10 @@ fn main() {
             save_settings,
             restart_as_admin,
             export_jobs,
-            import_jobs
+            import_jobs,
+            catalogue,
+            build_catalogue,
+            search_catalogue
         ])
         .setup(move |app| {
             let handle = app.handle();

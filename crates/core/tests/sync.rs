@@ -33,6 +33,10 @@ impl Fixture {
             verify: false,
             snapshot: SnapshotPolicy::default(),
             shadow_copy: false,
+            compare_contents: false,
+            max_delete_percent: None,
+            bandwidth_limit_kbps: None,
+            include: vec![],
         };
         fs::create_dir(&job.source).unwrap();
         fs::create_dir(&job.destination).unwrap();
@@ -652,4 +656,167 @@ fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
         fs::read_to_string(f.dst("locked.db")).unwrap(),
         "held by another program"
     );
+}
+
+#[test]
+fn a_run_reports_its_progress() {
+    use passivesync_core::{run_job_with, Phase, Progress};
+    use std::cell::RefCell;
+
+    let f = Fixture::new(SyncMode::OneWay);
+    // Large enough to be copied in pieces, so progress moves within the file.
+    write(f.src("big.bin"), vec![7u8; 20 * 1024 * 1024], 1_000);
+    write(f.src("notes/a.txt"), "a", 1_000);
+    write(f.dst("gone.txt"), "old", 1_000);
+
+    let seen: RefCell<Vec<Progress>> = RefCell::default();
+    let report = run_job_with(&f.job, &f.state, RunOptions::default(), &|p| {
+        seen.borrow_mut().push(p.clone())
+    })
+    .unwrap();
+    assert_eq!(report.errors, vec![]);
+    assert_eq!(fs::read(f.dst("big.bin")).unwrap().len(), 20 * 1024 * 1024);
+
+    let seen = seen.into_inner();
+    assert_eq!(seen[0], Progress::scanning());
+    let last = seen.last().unwrap();
+    assert_eq!(
+        (last.phase, last.percent, &last.current),
+        (Phase::Syncing, 100, &None)
+    );
+    assert_eq!(last.done, last.total);
+    assert!(last.total >= 3, "{last:?}");
+    // It never goes backwards, and names what it is working on. Which
+    // steps in between get reported depends on how fast the disk is.
+    assert!(seen
+        .windows(2)
+        .all(|pair| pair[0].percent <= pair[1].percent));
+    assert!(seen.iter().any(|p| p.current.is_some()), "{seen:?}");
+
+    // A preview changes nothing and reports nothing.
+    write(f.src("more.txt"), "m", 2_000);
+    let quiet = RefCell::new(0);
+    let dry = RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    };
+    run_job_with(&f.job, &f.state, dry, &|_| *quiet.borrow_mut() += 1).unwrap();
+    assert_eq!(*quiet.borrow(), 0);
+}
+
+#[test]
+fn a_run_is_broken_down_by_subfolder() {
+    use passivesync_core::joblog::Entry;
+
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("top.txt"), "t", 1_000);
+    write(f.src("Photos/2024/a.jpg"), "a", 1_000);
+    write(f.src("Photos/b.jpg"), "b", 1_000);
+    write(f.src("Music/c.mp3"), "c", 1_000);
+    write(f.dst("Old/gone.txt"), "x", 1_000);
+    write(f.dst("Music/stale.mp3"), "s", 1_000);
+    write(f.dst("Photos/b.jpg"), "old", 900);
+    let report = f.run();
+
+    let (entry, _) = Entry::from_run("test", &Ok(report));
+    assert_eq!(
+        entry.folders,
+        vec![
+            "(top folder): 1 created",
+            "Music: 1 created, 1 deleted",
+            "Old: 2 deleted",
+            "Photos: 2 created, 1 updated",
+        ]
+    );
+
+    // A run with nothing to do lists no folders.
+    let (quiet, _) = Entry::from_run("test", &Ok(f.run()));
+    assert!(quiet.folders.is_empty());
+}
+
+#[test]
+fn files_already_in_place_are_not_copied_on_the_first_run() {
+    let f = Fixture::new(SyncMode::OneWay);
+    // Copied earlier by some other means that did not keep the times.
+    write(f.src("same.txt"), "same contents", 1_000);
+    write(f.dst("same.txt"), "same contents", 50_000);
+    // Same size, different contents: must still be copied.
+    write(f.src("edited.txt"), "version two", 1_000);
+    write(f.dst("edited.txt"), "version one", 50_000);
+
+    let report = f.run();
+    assert_eq!(report.matched_by_content, 1);
+    assert_eq!(report.files_updated, 1);
+    assert_eq!(read(f.dst("edited.txt")), "version two");
+    // The matching copy now carries the source's time, so it stays matched.
+    let mtime = |p: PathBuf| FileTime::from_last_modification_time(&fs::metadata(p).unwrap());
+    assert_eq!(mtime(f.dst("same.txt")), mtime(f.src("same.txt")));
+    assert!(report.summary().contains("1 already matched"));
+
+    // Later runs trust times again, unless the job compares contents.
+    write(f.dst("same.txt"), "same contents", 90_000);
+    assert_eq!(f.run().files_updated, 1);
+}
+
+#[test]
+fn a_new_two_way_job_does_not_call_matching_files_conflicts() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "same", 1_000);
+    write(f.dst("a.txt"), "same", 9_000);
+    let report = f.run();
+    assert_eq!(report.matched_by_content, 1);
+    assert!(report.conflicts.is_empty());
+    assert_eq!(report.changes(), 0);
+}
+
+#[test]
+fn compare_contents_keeps_checking_after_the_first_run() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.compare_contents = true;
+    write(f.src("a.txt"), "abc", 1_000);
+    f.run();
+    write(f.dst("a.txt"), "abc", 70_000);
+    let report = f.run();
+    assert_eq!((report.matched_by_content, report.files_updated), (1, 0));
+}
+
+#[test]
+fn include_patterns_sync_only_matching_files() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.include = vec!["*.pdf".into()];
+    write(f.src("Invoices/2024/jan.pdf"), "pdf", 1_000);
+    write(f.src("Invoices/2024/notes.txt"), "txt", 1_000);
+    write(f.src("Photos/a.jpg"), "jpg", 1_000);
+    write(f.src("top.pdf"), "pdf", 1_000);
+    f.run();
+    assert!(f.dst("Invoices/2024/jan.pdf").exists());
+    assert!(f.dst("top.pdf").exists());
+    assert!(!f.dst("Invoices/2024/notes.txt").exists());
+    // No bare folders for files that were left out.
+    assert!(!f.dst("Photos").exists());
+}
+
+#[test]
+fn the_deletion_limit_stops_a_run_that_would_delete_too_much() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.max_delete_percent = Some(50);
+    for n in 0..20 {
+        write(f.src(&format!("f{n}.txt")), "x", 1_000);
+    }
+    f.run();
+    for n in 0..15 {
+        fs::remove_file(f.src(&format!("f{n}.txt"))).unwrap();
+    }
+    let error = run_job(&f.job, &f.state, RunOptions::default()).unwrap_err();
+    assert!(
+        format!("{error}").contains("delete 15 of the 20 files in the destination"),
+        "{error}"
+    );
+    assert!(f.dst("f0.txt").exists());
+    // Forcing goes ahead.
+    let forced = RunOptions {
+        force: true,
+        ..RunOptions::default()
+    };
+    assert_eq!(run_job(&f.job, &f.state, forced).unwrap().files_deleted, 15);
 }

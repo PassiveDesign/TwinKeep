@@ -62,9 +62,56 @@ pub fn is_internal(rel: &Path) -> bool {
             .is_some_and(|n| n.ends_with(crate::TEMP_SUFFIX))
 }
 
+/// What a job syncs: everything under its folders except what `exclude`
+/// matches, and, when `include` is set, only the files it matches.
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    pub exclude: GlobSet,
+    pub include: Option<GlobSet>,
+}
+
+impl Filter {
+    /// A filter that keeps everything but the given exclusions.
+    pub fn excluding(exclude: GlobSet) -> Filter {
+        Filter {
+            exclude,
+            include: None,
+        }
+    }
+
+    /// Whether the walk should pass over `rel` (and, for a folder,
+    /// everything in it).
+    pub fn skips(&self, rel: &Path, is_dir: bool) -> bool {
+        is_internal(rel)
+            || self.exclude.is_match(rel)
+            || (!is_dir && self.include.as_ref().is_some_and(|inc| !inc.is_match(rel)))
+    }
+
+    /// With include patterns set, drops the folders that hold no included
+    /// file, so a job syncing only `*.pdf` does not copy a bare folder tree.
+    pub fn prune(&self, tree: &mut Tree) {
+        if self.include.is_none() {
+            return;
+        }
+        let mut wanted = std::collections::BTreeSet::new();
+        for (path, entry) in tree.iter() {
+            if !entry.is_dir {
+                let mut rest = path.as_str();
+                while let Some((parent, _)) = rest.rsplit_once('/') {
+                    if !wanted.insert(parent.to_string()) {
+                        break;
+                    }
+                    rest = parent;
+                }
+            }
+        }
+        tree.retain(|path, entry| !entry.is_dir || wanted.contains(path));
+    }
+}
+
 /// Scans `root`. Symlinks are skipped. Any read error fails the whole scan,
 /// because a partial view of a folder would look like deleted files.
-pub fn scan(root: &Path, excludes: &GlobSet) -> Result<Tree> {
+pub fn scan(root: &Path, filter: &Filter) -> Result<Tree> {
     let mut tree = Tree::new();
     let walker = WalkDir::new(root)
         .min_depth(1)
@@ -72,7 +119,7 @@ pub fn scan(root: &Path, excludes: &GlobSet) -> Result<Tree> {
         .into_iter()
         .filter_entry(|e| {
             let rel = e.path().strip_prefix(root).unwrap_or(e.path());
-            !is_internal(rel) && !excludes.is_match(rel)
+            !filter.skips(rel, e.file_type().is_dir())
         });
     for item in walker {
         let item = item.with_context(|| format!("scanning {}", root.display()))?;
@@ -93,6 +140,7 @@ pub fn scan(root: &Path, excludes: &GlobSet) -> Result<Tree> {
             .join("/");
         tree.insert(key, Entry::from_metadata(&meta));
     }
+    filter.prune(&mut tree);
     Ok(tree)
 }
 
@@ -111,7 +159,7 @@ pub struct FolderStats {
 /// are left out, as are symlinks. Unlike `scan`, anything that cannot be
 /// read is counted and passed over, since a rough figure beats none. Only a
 /// root that cannot be read at all is an error.
-pub fn measure(root: &Path, excludes: &GlobSet) -> Result<FolderStats> {
+pub fn measure(root: &Path, filter: &Filter) -> Result<FolderStats> {
     std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
     let mut stats = FolderStats::default();
     let walker = WalkDir::new(root)
@@ -120,7 +168,7 @@ pub fn measure(root: &Path, excludes: &GlobSet) -> Result<FolderStats> {
         .into_iter()
         .filter_entry(|e| {
             let rel = e.path().strip_prefix(root).unwrap_or(e.path());
-            !is_internal(rel) && !excludes.is_match(rel)
+            !filter.skips(rel, e.file_type().is_dir())
         });
     for item in walker {
         let Ok(item) = item else {
@@ -162,7 +210,7 @@ mod tests {
 
         let mut excludes = GlobSetBuilder::new();
         excludes.add(Glob::new("*.tmp").unwrap());
-        let stats = measure(root, &excludes.build().unwrap()).unwrap();
+        let stats = measure(root, &Filter::excluding(excludes.build().unwrap())).unwrap();
         assert_eq!(
             stats,
             FolderStats {
@@ -173,6 +221,6 @@ mod tests {
             }
         );
 
-        assert!(measure(&root.join("missing"), &GlobSet::empty()).is_err());
+        assert!(measure(&root.join("missing"), &Filter::default()).is_err());
     }
 }

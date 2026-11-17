@@ -1,6 +1,7 @@
 //! Carries out a plan: creates folders, copies files, archives old
 //! revisions, deletes. One file failing does not stop the rest.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use filetime::FileTime;
 use crate::archive;
 use crate::job::{CopyMode, Job};
 use crate::plan::{Action, Plan, Side};
+use crate::progress::Tracker;
 use crate::shadow::Session;
 
 /// Block size for delta copies.
@@ -33,6 +35,9 @@ pub struct Report {
     pub shadow_copied: usize,
     /// The destination was taken from the job's snapshot, not walked.
     pub used_snapshot: bool,
+    /// Files whose time differed but whose contents matched, so they were
+    /// not copied. Only their time was set.
+    pub matched_by_content: usize,
     /// Every file copied, with the size and time of the version copied.
     pub transfers: Vec<Transfer>,
     /// Total size of the files copied.
@@ -46,6 +51,47 @@ pub struct Report {
     pub skipped: Vec<(String, String)>,
     /// Paths that failed, with the error.
     pub errors: Vec<(String, String)>,
+    /// What happened in each top-level subfolder of the job, by name. Files
+    /// directly in the job's folder are under "". Only folders where
+    /// something changed or failed are listed.
+    pub folders: BTreeMap<String, FolderTally>,
+}
+
+/// What one run did inside one subfolder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderTally {
+    /// Files and folders created, updated, deleted, and items that failed.
+    pub created: usize,
+    pub updated: usize,
+    pub deleted: usize,
+    pub failed: usize,
+}
+
+impl FolderTally {
+    /// "3 created, 1 failed", leaving out what did not happen.
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = [
+            (self.created, "created"),
+            (self.updated, "updated"),
+            (self.deleted, "deleted"),
+            (self.failed, "failed"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        parts.join(", ")
+    }
+}
+
+/// The top-level subfolder an action belongs to: the first part of its
+/// path, or "" for a file directly in the job's folder.
+fn top_folder(path: &str, is_dir: bool) -> &str {
+    match path.split_once('/') {
+        Some((first, _)) => first,
+        None if is_dir => path,
+        None => "",
+    }
 }
 
 /// One successful copy.
@@ -81,6 +127,9 @@ impl Report {
         if self.verified > 0 {
             text.push_str(&format!(", {} verified", self.verified));
         }
+        if self.matched_by_content > 0 {
+            text.push_str(&format!(", {} already matched", self.matched_by_content));
+        }
         if self.shadow_copied > 0 {
             text.push_str(&format!(", {} from a shadow copy", self.shadow_copied));
         }
@@ -106,6 +155,18 @@ pub fn execute(job: &Job, plan: &Plan, stamp: &str, report: &mut Report) {
     execute_with(job, plan, stamp, report, &mut shadows);
 }
 
+/// As `execute`, reporting how far along it is to `tracker`.
+pub fn execute_tracked(
+    job: &Job,
+    plan: &Plan,
+    stamp: &str,
+    report: &mut Report,
+    tracker: &mut Tracker,
+) {
+    let mut shadows = Session::new(job.shadow_copy);
+    run_plan(job, plan, stamp, report, &mut shadows, tracker);
+}
+
 /// As `execute`, with the shadow copies to use supplied by the caller.
 pub fn execute_with(
     job: &Job,
@@ -114,46 +175,103 @@ pub fn execute_with(
     report: &mut Report,
     shadows: &mut Session,
 ) {
+    run_plan(job, plan, stamp, report, shadows, &mut Tracker::none());
+}
+
+fn run_plan(
+    job: &Job,
+    plan: &Plan,
+    stamp: &str,
+    report: &mut Report,
+    shadows: &mut Session,
+    tracker: &mut Tracker,
+) {
+    for (index, action) in plan.actions.iter().enumerate() {
+        let (Action::CreateDir { path, .. }
+        | Action::Copy { path, .. }
+        | Action::Delete { path, .. }) = action;
+        tracker.begin(index, path);
+        let is_dir = matches!(
+            action,
+            Action::CreateDir { .. } | Action::Delete { is_dir: true, .. }
+        );
+        let before = (
+            report.files_created + report.dirs_created,
+            report.files_updated,
+            report.files_deleted + report.dirs_deleted,
+            report.errors.len(),
+        );
+        run_action(job, action, stamp, report, shadows, tracker);
+        tracker.end();
+        let tally = FolderTally {
+            created: report.files_created + report.dirs_created - before.0,
+            updated: report.files_updated - before.1,
+            deleted: report.files_deleted + report.dirs_deleted - before.2,
+            failed: report.errors.len() - before.3,
+        };
+        if tally != FolderTally::default() {
+            let entry = report
+                .folders
+                .entry(top_folder(path, is_dir).to_string())
+                .or_default();
+            entry.created += tally.created;
+            entry.updated += tally.updated;
+            entry.deleted += tally.deleted;
+            entry.failed += tally.failed;
+        }
+    }
+    tracker.finish();
+}
+
+/// Carries out one action, recording what happened in `report`.
+#[allow(clippy::too_many_arguments)]
+fn run_action(
+    job: &Job,
+    action: &Action,
+    stamp: &str,
+    report: &mut Report,
+    shadows: &mut Session,
+    tracker: &mut Tracker,
+) {
     let root = |side: Side| -> &Path {
         match side {
             Side::Source => &job.source,
             Side::Destination => &job.destination,
         }
     };
-    for action in &plan.actions {
-        let (path, result) = match action {
-            Action::CreateDir { side, path } => (
-                path,
-                fs::create_dir_all(root(*side).join(path)).map(|()| report.dirs_created += 1),
-            ),
-            Action::Copy { to, path, conflict } => (
-                path,
-                copy(job, *to, path, *conflict, stamp, report, shadows),
-            ),
-            Action::Delete {
-                side,
-                path,
-                is_dir: true,
-            } => {
-                // Fails when something is still inside, which is right: the
-                // folder holds files this run did not delete.
-                if fs::remove_dir(root(*side).join(path)).is_ok() {
-                    report.dirs_deleted += 1;
-                }
-                continue;
+    let (path, result) = match action {
+        Action::CreateDir { side, path } => (
+            path,
+            fs::create_dir_all(root(*side).join(path)).map(|()| report.dirs_created += 1),
+        ),
+        Action::Copy { to, path, conflict } => (
+            path,
+            copy(job, *to, path, *conflict, stamp, report, shadows, tracker),
+        ),
+        Action::Delete {
+            side,
+            path,
+            is_dir: true,
+        } => {
+            // Fails when something is still inside, which is right: the
+            // folder holds files this run did not delete.
+            if fs::remove_dir(root(*side).join(path)).is_ok() {
+                report.dirs_deleted += 1;
             }
-            Action::Delete {
-                side,
-                path,
-                is_dir: false,
-            } => (path, delete(job, root(*side), path, stamp, report)),
-        };
-        if let Err(e) = result {
-            report.errors.push((path.clone(), e.to_string()));
+            return;
         }
+        Action::Delete {
+            side,
+            path,
+            is_dir: false,
+        } => (path, delete(job, root(*side), path, stamp, report)),
+    };
+    if let Err(e) = result {
+        report.errors.push((path.clone(), e.to_string()));
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy(
     job: &Job,
     to: Side,
@@ -162,13 +280,14 @@ fn copy(
     stamp: &str,
     report: &mut Report,
     shadows: &mut Session,
+    tracker: &mut Tracker,
 ) -> io::Result<()> {
     let from_root = match to {
         Side::Destination => &job.source,
         Side::Source => &job.destination,
     };
     let src = from_root.join(rel);
-    match copy_from(job, to, rel, &src, conflict, stamp, report) {
+    match copy_from(job, to, rel, &src, conflict, stamp, report, tracker) {
         // The file is locked by another program. Read it from a shadow copy
         // of its volume instead, if the job allows and one can be made.
         Err(error) if shadows.wants(&error) => {
@@ -177,7 +296,7 @@ fn copy(
                     "the file is in use by another program ({error}), and a shadow copy could not be used: {why}"
                 ))
             })?;
-            copy_from(job, to, rel, &frozen, conflict, stamp, report)?;
+            copy_from(job, to, rel, &frozen, conflict, stamp, report, tracker)?;
             report.shadow_copied += 1;
             Ok(())
         }
@@ -187,6 +306,7 @@ fn copy(
 
 /// Copies the file at `src`, which is `rel` on the other side or a frozen
 /// picture of it, into place as `rel` on side `to`.
+#[allow(clippy::too_many_arguments)]
 fn copy_from(
     job: &Job,
     to: Side,
@@ -195,6 +315,7 @@ fn copy_from(
     conflict: bool,
     stamp: &str,
     report: &mut Report,
+    tracker: &mut Tracker,
 ) -> io::Result<()> {
     let to_root = match to {
         Side::Destination => &job.destination,
@@ -250,11 +371,11 @@ fn copy_from(
     let mut written = 0;
     let mut done = false;
     if base && delta {
-        written = delta_copy(src, &dst)?;
+        written = delta_copy_with(src, &dst, &mut |bytes| tracker.bytes(bytes))?;
         done = check(&dst).is_ok();
     }
     if !done {
-        written += whole_copy(src, &dst, mtime, &check)?;
+        written += whole_copy(src, &dst, mtime, &check, &mut |bytes| tracker.bytes(bytes))?;
     }
     // The time is set last, so a copy that failed part way still looks
     // different from the source and is redone on the next run.
@@ -300,12 +421,13 @@ fn whole_copy(
     dst: &Path,
     mtime: FileTime,
     check: &dyn Fn(&Path) -> io::Result<()>,
+    copied: &mut dyn FnMut(u64),
 ) -> io::Result<u64> {
     let mut name = std::ffi::OsString::from(".");
     name.push(dst.file_name().unwrap_or_default());
     name.push(crate::TEMP_SUFFIX);
     let tmp = dst.with_file_name(name);
-    let result = fs::copy(src, &tmp).and_then(|bytes| {
+    let result = copy_contents(src, &tmp, copied).and_then(|bytes| {
         check(&tmp)?;
         filetime::set_file_mtime(&tmp, mtime)?;
         fs::rename(&tmp, dst)?;
@@ -317,6 +439,41 @@ fn whole_copy(
     result
 }
 
+/// Files up to this size are copied in one call to the system.
+const ONE_CALL_COPY_MAX: u64 = 8 * 1024 * 1024;
+
+/// Copies a file's contents and permissions, telling `copied` about the
+/// bytes as they go. A small file goes in one call, which lets the system
+/// use its fastest route. A large one is copied in pieces so there is
+/// progress to report while it goes.
+fn copy_contents(src: &Path, dst: &Path, copied: &mut dyn FnMut(u64)) -> io::Result<u64> {
+    let mut source = File::open(src)?;
+    let meta = source.metadata()?;
+    if meta.len() <= ONE_CALL_COPY_MAX {
+        drop(source);
+        let bytes = fs::copy(src, dst)?;
+        copied(bytes);
+        return Ok(bytes);
+    }
+    let mut target = File::create(dst)?;
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = read_full(&mut source, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        target.write_all(&buf[..n])?;
+        total += n as u64;
+        copied(n as u64);
+    }
+    target.flush()?;
+    drop(target);
+    // As the one-call copy does. Failing to is not worth failing the copy.
+    let _ = fs::set_permissions(dst, meta.permissions());
+    Ok(total)
+}
+
 /// Makes `dst` identical to `src` by rewriting only the blocks that differ.
 /// Returns the bytes written.
 ///
@@ -324,6 +481,11 @@ fn whole_copy(
 /// fresh modification time, so the next run sees it as different and
 /// finishes the job.
 pub fn delta_copy(src: &Path, dst: &Path) -> io::Result<u64> {
+    delta_copy_with(src, dst, &mut |_| {})
+}
+
+/// As `delta_copy`, telling `read` about the bytes compared as they go.
+fn delta_copy_with(src: &Path, dst: &Path, read: &mut dyn FnMut(u64)) -> io::Result<u64> {
     let mut source = File::open(src)?;
     let mut target = OpenOptions::new().read(true).write(true).open(dst)?;
     let target_len = target.metadata()?.len();
@@ -348,6 +510,7 @@ pub fn delta_copy(src: &Path, dst: &Path) -> io::Result<u64> {
             written += n as u64;
         }
         offset += n as u64;
+        read(n as u64);
     }
     target.set_len(offset)?;
     target.flush()?;
@@ -423,6 +586,10 @@ mod tests {
             verify: true,
             snapshot: Default::default(),
             shadow_copy,
+            compare_contents: false,
+            max_delete_percent: None,
+            bandwidth_limit_kbps: None,
+            include: vec![],
             exclude: vec![],
         }
     }
@@ -521,7 +688,7 @@ mod tests {
         let mtime = FileTime::from_unix_time(1000, 0);
 
         let reject = |_: &Path| Err(io::Error::other("checksum mismatch"));
-        let error = whole_copy(&src, &dst, mtime, &reject).unwrap_err();
+        let error = whole_copy(&src, &dst, mtime, &reject, &mut |_| {}).unwrap_err();
         assert_eq!(error.to_string(), "checksum mismatch");
         assert_eq!(fs::read_to_string(&dst).unwrap(), "old and good");
         let left: Vec<_> = fs::read_dir(dir.path())
@@ -531,7 +698,7 @@ mod tests {
         assert_eq!(left.len(), 2, "temporary file was left behind: {left:?}");
 
         let accept = |_: &Path| Ok(());
-        whole_copy(&src, &dst, mtime, &accept).unwrap();
+        whole_copy(&src, &dst, mtime, &accept, &mut |_| {}).unwrap();
         assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
     }
 }

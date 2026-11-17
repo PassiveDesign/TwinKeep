@@ -44,10 +44,37 @@ pub struct Job {
     /// needs administrator rights. See the `shadow` module.
     #[serde(default)]
     pub shadow_copy: bool,
+    /// When a file has the same size on both sides but a different time,
+    /// compare the contents before copying it, and only fix the time when
+    /// they match. A job's first run always does this, so files already in
+    /// place are not copied again. See the `compare` module.
+    #[serde(default)]
+    pub compare_contents: bool,
+    /// Stop instead of deleting more than this share of the files on a side
+    /// in one run, unless the run is forced. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_delete_percent: Option<u8>,
+    /// Most kilobytes per second the job copies, across all its files. No
+    /// limit when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_limit_kbps: Option<u32>,
+    /// Glob patterns for the files to sync. When set, only matching files
+    /// are synced, along with the folders that hold them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
     /// Glob patterns, matched against the path relative to the job root,
     /// for files and folders to leave out (for example `*.tmp`, `node_modules`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+}
+
+fn globs(patterns: &[String], what: &str) -> Result<GlobSet> {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        builder
+            .add(Glob::new(pattern).with_context(|| format!("bad {what} pattern \"{pattern}\""))?);
+    }
+    Ok(builder.build()?)
 }
 
 fn yes() -> bool {
@@ -200,17 +227,34 @@ impl Job {
             _ => {}
         }
         self.exclude_set().with_context(ctx)?;
+        self.include_set().with_context(ctx)?;
+        if matches!(self.max_delete_percent, Some(0) | Some(101..)) {
+            bail!("{}: max_delete_percent must be from 1 to 100", ctx());
+        }
+        if self.bandwidth_limit_kbps == Some(0) {
+            bail!("{}: bandwidth_limit_kbps must be above zero", ctx());
+        }
         Ok(())
     }
 
     pub fn exclude_set(&self) -> Result<GlobSet> {
-        let mut builder = GlobSetBuilder::new();
-        for pattern in &self.exclude {
-            builder.add(
-                Glob::new(pattern).with_context(|| format!("bad exclude pattern \"{pattern}\""))?,
-            );
+        globs(&self.exclude, "exclude")
+    }
+
+    /// The include patterns, or `None` when every file is included.
+    pub fn include_set(&self) -> Result<Option<GlobSet>> {
+        if self.include.is_empty() {
+            return Ok(None);
         }
-        Ok(builder.build()?)
+        globs(&self.include, "include").map(Some)
+    }
+
+    /// What this job syncs and what it leaves out.
+    pub fn filter(&self) -> Result<crate::scan::Filter> {
+        Ok(crate::scan::Filter {
+            exclude: self.exclude_set()?,
+            include: self.include_set()?,
+        })
     }
 
     /// The archive folder for old revisions taken from under `root`.

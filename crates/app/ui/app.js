@@ -129,6 +129,12 @@ function render() {
   $("no-activity").hidden = snapshot.activity.length > 0;
 }
 
+// One line per subfolder of the job where the run changed something.
+function folderList(folders) {
+  if (!folders || folders.length === 0) return null;
+  return h("ul", { class: "details folders" }, ...folders.map((line) => h("li", {}, line)));
+}
+
 function detailList(details) {
   if (!details || details.length === 0) return null;
   return h("ul", { class: "details" }, ...details.map((line) => h("li", {}, line)));
@@ -275,6 +281,59 @@ function folderFact(job, folder) {
   return section;
 }
 
+// The bar under a running job's status. It is rough: it follows the size of
+// the files to copy, and stays undecided while the folders are being read.
+function progressBlock(view) {
+  const block = h(
+    "div",
+    { class: "progress" },
+    h("progress", { max: 100, "aria-label": `Progress of ${view.job.name}` }),
+    h(
+      "div",
+      { class: "progress-text" },
+      h("span", { class: "progress-figures" }),
+      h("span", { class: "progress-file" }),
+    ),
+  );
+  block.dataset.job = view.job.name;
+  paintProgress(block, view.progress);
+  return block;
+}
+
+function formatRate(kbps) {
+  return kbps >= 1000 ? `${+(kbps / 1000).toFixed(1)} MB/s` : `${kbps} KB/s`;
+}
+
+function paintProgress(block, progress) {
+  const bar = block.querySelector("progress");
+  const figures = block.querySelector(".progress-figures");
+  const file = block.querySelector(".progress-file");
+  if (!progress || progress.phase === "scanning") {
+    bar.removeAttribute("value"); // undecided: the bar sweeps instead
+    figures.textContent = progress ? "Checking the folders for changes…" : "Starting…";
+    file.textContent = "";
+    file.title = "";
+    return;
+  }
+  bar.value = progress.percent;
+  figures.textContent =
+    (progress.phase === "comparing" ? "Comparing existing files: " : "") +
+    `${progress.percent}% · ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`;
+  file.textContent = progress.current ?? (progress.total ? "Finishing…" : "Nothing to change");
+  file.title = progress.current ?? "";
+}
+
+// A run moved along: update that job's bar where it stands, so the list is
+// not redrawn several times a second under someone using it.
+function onProgress({ job, progress }) {
+  const view = snapshot.jobs.find((v) => v.job.name === job);
+  if (!view) return;
+  view.progress = progress;
+  const block = [...document.querySelectorAll(".progress")].find((el) => el.dataset.job === job);
+  if (block) paintProgress(block, progress);
+  else if (!view.running) refresh();
+}
+
 function jobCard(view) {
   const { job, running, last, folder } = view;
   const twoWay = job.mode === "two-way";
@@ -292,8 +351,12 @@ function jobCard(view) {
   }
   if (job.verify) chips.push("Checksum verified");
   if (job.snapshot?.enabled && !twoWay) chips.push("Destination snapshot");
-  if (job.shadow_copy && snapshot.platform === "windows") chips.push("Shadow copy for files in use");
-  if (!job.propagate_deletes) chips.push("Deletions not carried across");
+  if (job.shadow_copy && snapshot.platform === "windows") chips.push("Shadow copy");
+  if (!job.propagate_deletes) chips.push("Deletions not mirrored");
+  if (job.compare_contents) chips.push("Compare contents");
+  if (job.include?.length) chips.push(`Only ${job.include.join(", ")}`);
+  if (job.max_delete_percent != null) chips.push(`Deletion limit ${job.max_delete_percent}%`);
+  if (job.bandwidth_limit_kbps != null) chips.push(`At most ${formatRate(job.bandwidth_limit_kbps)}`);
 
   const isSelected = job.name === selected;
   const card = h(
@@ -316,6 +379,7 @@ function jobCard(view) {
       { class: "job-main" },
       h("h3", {}, job.name),
       statusLine(view),
+      running && progressBlock(view),
       h(
         "div",
         { class: "paths" },
@@ -347,6 +411,7 @@ function jobCard(view) {
           "Run now",
         ),
         h("button", { onclick: () => openPreview(job) }, "Preview"),
+        h("button", { onclick: () => openCatalogue(job) }, "Catalogue"),
         h("button", { onclick: () => openEditor(job) }, "Edit"),
         h(
           "button",
@@ -501,6 +566,166 @@ async function openPreview(job) {
   }
 }
 
+// -------------------------------------------------------------- catalogue
+
+// The catalogue of the job whose dialog is open.
+let catalogueJob = null;
+
+async function openCatalogue(job) {
+  catalogueJob = job.name;
+  $("cat-title").textContent = `Catalogue of "${job.name}"`;
+  $("cat-search").value = "";
+  $("cat-results").replaceChildren();
+  $("cat-found").hidden = true;
+  $("cat-body").hidden = true;
+  $("cat-progress").hidden = true;
+  $("cat-note").textContent = "Loading…";
+  $("catalogue").showModal();
+  let view = null;
+  try {
+    view = await invoke("catalogue", { name: job.name });
+  } catch (error) {
+    $("cat-note").textContent = `Could not load the catalogue: ${error}`;
+    return;
+  }
+  if (view) drawCatalogue(view);
+  else {
+    $("cat-note").textContent =
+      "No catalogue yet. Building one reads every file in the source folder, so it can take a while for a large folder.";
+    $("cat-build").textContent = "Build catalogue";
+  }
+}
+
+$("cat-build").addEventListener("click", async () => {
+  const name = catalogueJob;
+  $("cat-build").disabled = true;
+  $("cat-progress").hidden = false;
+  paintProgress($("cat-progress"), { phase: "scanning", percent: 0, done: 0, total: 0 });
+  $("cat-progress").querySelector(".progress-figures").textContent = "Reading the folder…";
+  try {
+    const view = await invoke("build_catalogue", { name });
+    if (catalogueJob === name) drawCatalogue(view);
+  } catch (error) {
+    if (catalogueJob === name) $("cat-note").textContent = `Could not build the catalogue: ${error}`;
+  } finally {
+    $("cat-build").disabled = false;
+    $("cat-progress").hidden = true;
+  }
+});
+
+function onCatalogueProgress({ job, progress }) {
+  if (job !== catalogueJob) return;
+  const block = $("cat-progress");
+  if (progress.phase === "scanning") {
+    block.querySelector("progress").removeAttribute("value");
+    block.querySelector(".progress-figures").textContent = `Reading the folder: ${progress.done.toLocaleString()} files so far`;
+    block.querySelector(".progress-file").textContent = progress.current ?? "";
+  } else {
+    block.querySelector("progress").value = progress.percent;
+    block.querySelector(".progress-figures").textContent = `Looking for duplicates: ${progress.percent}%`;
+    block.querySelector(".progress-file").textContent = progress.current ?? "";
+  }
+}
+
+function tile(label, value, note) {
+  return h("div", { class: "cat-tile" }, h("span", { class: "label" }, label), h("b", {}, value), note && h("small", {}, note));
+}
+
+// A table of groups, each with a bar showing its share of the biggest.
+function groupTable(table, groups, { limit = 12, blank = "(none)" } = {}) {
+  const shown = groups.filter((g) => g.files > 0).slice(0, limit);
+  const most = Math.max(1, ...shown.map((g) => g.bytes));
+  const total = groups.reduce((sum, g) => sum + g.bytes, 0) || 1;
+  table.replaceChildren(
+    h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { class: "bar-col" }, h("span", { class: "visually-hidden" }, "Share of space")), h("th", { class: "num" }, "Files"), h("th", { class: "num" }, "Size"))),
+    h(
+      "tbody",
+      {},
+      ...shown.map((g) => {
+        const bar = h("span", { class: "cat-bar" });
+        bar.style.width = `${Math.max(1, (g.bytes / most) * 100)}%`;
+        return h(
+          "tr",
+          { title: `${Math.round((g.bytes / total) * 1000) / 10}% of the space` },
+          h("td", { class: "name" }, g.name || blank),
+          h("td", { class: "bar-col" }, bar),
+          h("td", { class: "num" }, g.files.toLocaleString()),
+          h("td", { class: "num" }, size(g.bytes)),
+        );
+      }),
+    ),
+  );
+  if (shown.length === 0) table.replaceChildren(h("tbody", {}, h("tr", {}, h("td", { class: "muted" }, "Nothing here."))));
+}
+
+function fileItem(row) {
+  return h("li", {}, h("span", { class: "path" }, row.path), h("span", { class: "muted" }, size(row.size)));
+}
+
+function drawCatalogue(view) {
+  const s = view.summary;
+  $("cat-build").textContent = "Refresh";
+  $("cat-note").textContent = `Built ${ago(view.built_at)} from ${view.root}, in ${(view.took_ms / 1000).toFixed(1)} seconds.`;
+  const problems = s.problems.long_paths + s.problems.bad_names + s.problems.case_clashes;
+  $("cat-tiles").replaceChildren(
+    tile("Files", s.files.toLocaleString(), s.empty_files ? `${s.empty_files.toLocaleString()} empty` : null),
+    tile("Folders", s.folders.toLocaleString(), s.empty_folders ? `${s.empty_folders.toLocaleString()} empty` : null),
+    tile("Size", size(s.bytes), s.deepest ? `${s.deepest} folders deep at most` : null),
+    tile("Duplicates", size(s.duplicate_bytes), "could be freed"),
+    tile("Name problems", problems.toLocaleString(), s.unreadable ? `${s.unreadable} not readable` : null),
+  );
+  groupTable($("cat-kinds"), s.kinds);
+  groupTable($("cat-exts"), s.extensions.map((g) => ({ ...g, name: g.name ? `.${g.name}` : "" })), { blank: "(no extension)" });
+  groupTable($("cat-sizes"), s.sizes, { limit: 10 });
+  groupTable($("cat-ages"), s.ages, { limit: 10 });
+  groupTable($("cat-folders"), s.folders_by_size, { blank: "(top folder)" });
+  $("cat-largest").replaceChildren(...s.largest.slice(0, 15).map(fileItem));
+
+  $("cat-dupes-note").textContent = s.duplicates.length
+    ? `Keeping one copy of each would free ${size(s.duplicate_bytes)}. The biggest sets:`
+    : "No duplicate files found (files under 4 KB are not checked).";
+  $("cat-dupes").replaceChildren(
+    ...s.duplicates.slice(0, 15).map((d) =>
+      h("li", {}, h("span", {}, `${d.paths.length} copies of ${size(d.size)}`), h("ul", { class: "details" }, ...d.paths.map((p) => h("li", {}, p)))),
+    ),
+  );
+
+  const p = s.problems;
+  const problemList = (count, [one, many], examples) =>
+    count > 0 && h("div", { class: "cat-problem" }, h("b", {}, `${count.toLocaleString()} ${count === 1 ? one : many}`), h("ul", { class: "details" }, ...examples.map((e) => h("li", {}, e))));
+  const lists = [
+    problemList(p.long_paths, ["path too long for Windows at the destination", "paths too long for Windows at the destination"], p.long_path_examples),
+    problemList(p.bad_names, ["name Windows does not allow", "names Windows does not allow"], p.bad_name_examples),
+    problemList(p.case_clashes, ["set of names that differ only by upper and lower case", "sets of names that differ only by upper and lower case"], p.case_clash_examples),
+  ].filter(Boolean);
+  $("cat-problems").replaceChildren(...(lists.length ? lists : [h("p", { class: "muted" }, "None found.")]));
+  $("cat-body").hidden = false;
+}
+
+let searchTimer = null;
+$("cat-search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(async () => {
+    const query = $("cat-search").value.trim();
+    if (!query) {
+      $("cat-results").replaceChildren();
+      $("cat-found").hidden = true;
+      return;
+    }
+    try {
+      const { rows, found } = await invoke("search_catalogue", { name: catalogueJob, query });
+      if ($("cat-search").value.trim() !== query) return;
+      $("cat-found").textContent =
+        found === 0 ? "No files found." : found > rows.length ? `${found.toLocaleString()} found. The first ${rows.length} are shown.` : `${found.toLocaleString()} found.`;
+      $("cat-found").hidden = false;
+      $("cat-results").replaceChildren(...rows.map(fileItem));
+    } catch (error) {
+      $("cat-found").textContent = String(error);
+      $("cat-found").hidden = false;
+    }
+  }, 200);
+});
+
 // -------------------------------------------------------------------- log
 
 // The panel under the job list shows the log of the selected job.
@@ -516,6 +741,7 @@ function drawLog() {
         { class: entry.ok ? "" : "failed" },
         h("span", { class: "when" }, entry.at),
         h("span", { class: entry.ok ? "" : "bad" }, entry.text),
+        folderList(entry.folders),
         detailList(entry.details),
       ),
     ),
@@ -637,6 +863,8 @@ function syncEditorSections() {
     section.hidden = section.dataset.trigger !== trigger;
   }
   $("archive-options").hidden = !$("f-archive").checked;
+  $("delete-limit-options").hidden = !$("f-delete-limit").checked;
+  $("bandwidth-options").hidden = !$("f-bandwidth").checked;
   // A snapshot of the destination only makes sense one way.
   const twoWay = radio("mode") === "two-way";
   $("f-snapshot").disabled = twoWay;
@@ -648,6 +876,8 @@ function syncEditorSections() {
 }
 $("f-trigger").addEventListener("change", syncEditorSections);
 $("f-archive").addEventListener("change", syncEditorSections);
+$("f-delete-limit").addEventListener("change", syncEditorSections);
+$("f-bandwidth").addEventListener("change", syncEditorSections);
 $("f-snapshot").addEventListener("change", syncEditorSections);
 for (const mode of document.querySelectorAll('input[name="mode"]')) {
   mode.addEventListener("change", syncEditorSections);
@@ -675,6 +905,12 @@ function openEditor(job) {
     $("f-snapshot-hours").value = job.snapshot?.full_scan_hours ?? 24;
     $("f-shadow").checked = Boolean(job.shadow_copy);
     $("f-exclude").value = (job.exclude ?? []).join("\n");
+    $("f-include").value = (job.include ?? []).join("\n");
+    $("f-compare").checked = Boolean(job.compare_contents);
+    $("f-delete-limit").checked = job.max_delete_percent != null;
+    if (job.max_delete_percent != null) $("f-delete-percent").value = job.max_delete_percent;
+    $("f-bandwidth").checked = job.bandwidth_limit_kbps != null;
+    if (job.bandwidth_limit_kbps != null) $("f-bandwidth-mb").value = job.bandwidth_limit_kbps / 1000;
 
     const t = job.trigger;
     let kind = t.type;
@@ -748,7 +984,12 @@ function readEditor() {
     if ($("f-archive-path").value.trim()) archive.path = $("f-archive-path").value.trim();
   }
 
-  return {
+  const lines = (id) =>
+    $(id)
+      .value.split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+  const job = {
     name: need("f-name", "A name"),
     source: need("f-source", "A source folder"),
     destination: need("f-destination", "A destination folder"),
@@ -766,11 +1007,22 @@ function readEditor() {
         : 24,
     },
     shadow_copy: $("f-shadow").checked && snapshot.platform === "windows",
-    exclude: $("f-exclude")
-      .value.split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean),
+    compare_contents: $("f-compare").checked,
+    exclude: lines("f-exclude"),
+    include: lines("f-include"),
   };
+  if ($("f-delete-limit").checked) {
+    const percent = Number($("f-delete-percent").value);
+    if (!Number.isInteger(percent) || percent < 1 || percent > 100)
+      throw "The deletion limit must be a whole number from 1 to 100.";
+    job.max_delete_percent = percent;
+  }
+  if ($("f-bandwidth").checked) {
+    const mb = Number($("f-bandwidth-mb").value);
+    if (!(mb > 0)) throw "The bandwidth limit must be above zero.";
+    job.bandwidth_limit_kbps = Math.max(1, Math.round(mb * 1000));
+  }
+  return job;
 }
 
 $("editor-form").addEventListener("submit", async (event) => {
@@ -828,6 +1080,8 @@ listen("changed", () => {
   refresh();
   loadLog(); // keeps the log panel up to date
 });
+listen("progress", (event) => onProgress(event.payload));
+listen("catalogue-progress", (event) => onCatalogueProgress(event.payload));
 refresh();
 // "5 minutes ago" goes stale on its own, so redraw the list now and then,
 // but not under someone who is using it.

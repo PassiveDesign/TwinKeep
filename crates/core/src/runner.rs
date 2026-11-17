@@ -32,10 +32,11 @@ use chrono::Local;
 use notify::{EventKind, RecursiveMode, Watcher};
 
 use crate::config::Config;
-use crate::engine::{run_job, Report, RunOptions};
+use crate::engine::{run_job_with, Report, RunOptions};
 use crate::exec::Transfer;
 use crate::job::{Job, SyncMode, Trigger};
 use crate::platform::{KeepAwake, WakeTimer};
+use crate::progress::Progress;
 use crate::scan::is_internal;
 
 const TICK: Duration = Duration::from_millis(200);
@@ -51,6 +52,8 @@ const STUCK_NAMED: usize = 10;
 pub enum Event<'a> {
     /// A run of the job is starting.
     Started(&'a Job),
+    /// How far along the run under way is.
+    Progress(&'a Job, &'a Progress),
     /// A run finished, or the job's trigger could not be set up.
     Finished(&'a Job, &'a Result<Report>),
     /// A real-time job failed and is waiting before it tries again.
@@ -124,7 +127,10 @@ pub fn run_all_with(
                 // Returns whether this run failed, and what it copied.
                 let run = |before: &[Transfer]| -> (bool, Vec<Transfer>) {
                     on_event(Event::Started(job));
-                    let mut result = run_job(job, state_dir, RunOptions::default());
+                    let mut result =
+                        run_job_with(job, state_dir, RunOptions::default(), &|progress| {
+                            on_event(Event::Progress(job, progress))
+                        });
                     if let Ok(report) = &mut result {
                         flag_stuck(report, before);
                     }

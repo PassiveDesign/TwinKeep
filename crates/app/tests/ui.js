@@ -15,12 +15,13 @@ const mock = () => {
   const jobs = [
     { job: { name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way',
         trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true,
-        archive: { enabled: true, retention_days: 90 }, exclude: ['*.tmp'], verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true },
+        archive: { enabled: true, retention_days: 90 }, exclude: ['*.tmp'], verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true,
+        compare_contents: true, include: ['*.docx', '*.pdf'], max_delete_percent: 40, bandwidth_limit_kbps: 2500 },
       running: false, retry: null, folder: { stats: { bytes: 5 * 1024 ** 3 + 300 * 1024 ** 2, files: 18204, folders: 1312, unreadable: 0 }, error: null },
       last: { at: back(5), job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived; wrote 12 of 12 bytes', details: [], changes: 2, errors: 0 } },
     { job: { name: 'Projects', source: 'C:\\Projects', destination: 'D:\\Mirror\\Projects', enabled: true, mode: 'two-way',
         trigger: { type: 'cron', expression: '0 30 2 * * *' }, copy: 'whole-file', propagate_deletes: true, archive: { enabled: false }, verify: false },
-      running: true, retry: null, last: null, folder: null },
+      running: true, progress: { phase: 'syncing', percent: 42, current: 'src\\engine\\plan.rs', done: 118, total: 2340 }, retry: null, last: null, folder: null },
     { job: { name: 'Photos', source: 'C:\\Photos', destination: 'E:\\Photos', enabled: false, mode: 'one-way',
         trigger: { type: 'interval', every_secs: 300 }, copy: 'whole-file', propagate_deletes: false, archive: { enabled: false }, verify: false },
       running: false, retry: null, folder: { stats: null, error: 'reading C:\\Photos: not found' },
@@ -34,17 +35,32 @@ const mock = () => {
   const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\config.toml', load_error: null,
     settings: { theme: 'system', colourway: 'classic', start_at_login: false, max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
   window.calls = []; let onChanged = () => {};
+  const g = (name, files, bytes) => ({ name, files, bytes });
+  window.catView = { job: 'Documents', root: 'C:\\Users\\me\\Documents', built_at: back(3), took_ms: 4200, summary: {
+    files: 18204, folders: 1312, bytes: 5 * 1024 ** 3 + 300 * 1024 ** 2, unreadable: 0, empty_files: 12, empty_folders: 3, deepest: 9,
+    kinds: [g('Images', 9000, 3.1e9), g('Video', 40, 1.2e9), g('Documents', 6100, 6.5e8), g('Spreadsheets', 900, 2.1e8), g('Other', 2164, 1.2e8)],
+    extensions: [g('jpg', 8000, 2.6e9), g('mov', 40, 1.2e9), g('pdf', 4100, 5e8), g('heic', 1000, 5e8), g('xlsx', 900, 2.1e8), g('', 12, 3000)],
+    sizes: [g('Under 100 KB', 6000, 2e8), g('100 KB to 1 MB', 4000, 1.5e9), g('1 to 10 MB', 8100, 2.5e9), g('10 to 100 MB', 100, 9e8), g('100 MB to 1 GB', 4, 6e8), g('Over 1 GB', 0, 0)],
+    ages: [g('This week', 40, 1e7), g('This month', 300, 1e8), g('This year', 4000, 1e9), g('1 to 3 years', 9000, 3e9), g('3 to 10 years', 4864, 1.3e9), g('Over 10 years', 0, 0)],
+    folders_by_size: [g('Photos', 9000, 3.1e9), g('Videos', 40, 1.2e9), g('Invoices', 4100, 5e8), g('', 30, 1e6)],
+    largest: [{ path: 'Videos/Holiday 2024.mov', size: 6.1e8, mtime_ms: 0 }, { path: 'Videos/Wedding.mov', size: 4.2e8, mtime_ms: 0 }],
+    oldest: null, newest: null,
+    duplicates: [{ size: 4.2e8, paths: ['Videos/Wedding.mov', 'Videos/Copy of Wedding.mov'] }], duplicate_bytes: 4.3e8,
+    problems: { long_paths: 2, long_path_examples: ['Photos/2019/a very long folder name/another/file.jpg'], bad_names: 1, bad_name_examples: ['Invoices/what?.pdf'], case_clashes: 0, case_clash_examples: [] } } };
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => {
       window.calls.push([cmd, args]);
       if (cmd === 'snapshot') return JSON.parse(JSON.stringify(state));
       if (cmd === 'job_log' && args.name !== 'Documents') return { path: `C:\\logs\\${args.name.toLowerCase()}.log`, entries: [{ at: '2026-11-11 09:00:00', job: args.name, ok: true, text: `only run of ${args.name}`, details: [] }] };
       if (cmd === 'job_log') return { path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\logs\\documents.log', entries: window.logCleared ? [] : [
-        { at: '2026-11-11 16:02:10', job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived, 2 verified; wrote 12 of 12 bytes', details: [] },
+        { at: '2026-11-11 16:02:10', job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived, 2 verified; wrote 12 of 12 bytes', details: [], folders: ['(top folder): 1 updated', 'Invoices: 1 created'] },
         { at: '2026-11-11 15:40:00', job: 'Documents', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: budget.xlsx: The process cannot access the file because it is being used by another process.', 'Failed: notes.txt: checksum mismatch: the copy does not match the source'] },
         { at: '2026-11-11 15:10:00', job: 'Documents', ok: false, text: 'destination folder \\\\nas\\backups\\Documents is not reachable', details: [] },
       ] };
       if (cmd === 'clear_job_log') { window.logCleared = true; return; }
+      if (cmd === 'catalogue') return window.catBuilt ? window.catView : null;
+      if (cmd === 'build_catalogue') { window.catBuilt = true; return window.catView; }
+      if (cmd === 'search_catalogue') return { rows: [{ path: 'Invoices/2024/jan.pdf', size: 52000, mtime_ms: 0 }], found: args.query === '.pdf' ? 412 : 1 };
       if (cmd === 'preview') return ['copy  a.txt  (source -> destination)', 'delete  old.txt  (on destination)'];
       if (cmd === 'plugin:dialog|open') return args.options.directory ? 'C:\\Picked\\Folder' : 'C:\\Picked\\jobs.toml';
       if (cmd === 'plugin:dialog|save') return 'C:\\Saved\\jobs.toml';
@@ -70,7 +86,7 @@ const mock = () => {
       if (cmd === 'set_enabled') state.jobs.find(j => j.job.name === args.name).job.enabled = args.enabled;
       setTimeout(onChanged, 0);
     } },
-    event: { listen: async (_n, fn) => { onChanged = fn; } },
+    event: { listen: async (n, fn) => { if (n === 'changed') onChanged = fn; else if (n === 'progress') window.fire = (payload) => fn({ payload }); else window.fireCatalogue = (payload) => fn({ payload }); } },
   };
 };
 const shot = (page, name) => (out ? page.screenshot({ path: path.join(out, `${name}.png`) }) : null);
@@ -90,7 +106,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert((await card(1).innerText()).includes('Daily at 02:30'), 'daily cron described');
     assert(await card(1).locator('button', { hasText: 'Run now' }).isDisabled(), 'running job cannot be run again');
     assert((await card(0).innerText()).includes('Checksum verified'), 'verify shown on the card');
-    assert((await card(0).innerText()).includes('Destination snapshot') && (await card(0).innerText()).includes('Shadow copy for files in use') && !(await card(1).innerText()).includes('snapshot'), 'snapshot and shadow copy shown on the card');
+    assert((await card(0).innerText()).includes('Destination snapshot') && (await card(0).innerText()).includes('Shadow copy') && !(await card(1).innerText()).includes('snapshot'), 'snapshot and shadow copy shown on the card');
 
     await page.waitForSelector('#log-list li');
     assert(await page.innerText('#log-title') === 'Log of "Documents"' && await card(0).getAttribute('aria-current') === 'true', 'first job is selected to start with');
@@ -98,6 +114,16 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     const status = (n) => card(n).locator('h3 + .status').innerText();
     assert(await status(0) === 'Up to date. Watching for changes.', 'status: up to date: ' + await status(0));
     assert(await status(1) === 'Running now…', 'status: running');
+    // the progress bar of a running job
+    const bar = card(1).locator('.progress progress'), barText = () => card(1).locator('.progress-text').innerText();
+    assert(await page.locator('.job .progress').count() === 1, 'only the running job has a progress bar');
+    assert(await bar.evaluate(el => el.value) === 42 && (await barText()).includes('42% · 118 of 2,340') && (await barText()).includes('src\\engine\\plan.rs'), 'progress: percentage, count and current file: ' + await barText());
+    await page.evaluate(() => { window.marked = document.querySelectorAll('.job')[1]; window.fire({ job: 'Projects', progress: { phase: 'syncing', percent: 77, current: 'docs\\guide.md', done: 1802, total: 2340 } }); });
+    assert(await bar.evaluate(el => el.value) === 77 && (await barText()).includes('77% · 1,802 of 2,340') && (await barText()).includes('docs\\guide.md'), 'progress: follows the run: ' + await barText());
+    assert(await page.evaluate(() => window.marked === document.querySelectorAll('.job')[1]), 'progress: the list is not redrawn for it');
+    await page.evaluate(() => window.fire({ job: 'Projects', progress: { phase: 'scanning', percent: 0, current: null, done: 0, total: 0 } }));
+    assert(await bar.evaluate(el => el.matches(':indeterminate')) && (await barText()).includes('Checking the folders'), 'progress: undecided while the folders are read');
+    await page.evaluate(() => window.fire({ job: 'Projects', progress: { phase: 'syncing', percent: 42, current: 'src\\engine\\plan.rs', done: 118, total: 2340 } }));
     assert((await status(2)).startsWith('Turned off'), 'status: off');
     assert((await status(3)).includes('Failed 3 times in a row. Waiting before the next try, at 15:02:00.'), 'status: back-off is shown');
     await card(2).locator('.switch input').check();
@@ -121,6 +147,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     // the log panel at the bottom follows the selected job
     await card(0).locator('h3').click();
     await page.waitForFunction(() => document.querySelectorAll('#log-list > li').length === 3);
+    assert(await page.locator('#log-list > li').first().locator('.folders li').allInnerTexts().then(t => t.join('|')) === '(top folder): 1 updated|Invoices: 1 created', 'log: a line for each subfolder that changed');
     const panel = await page.evaluate(() => { const r = document.getElementById('log').getBoundingClientRect(), j = document.getElementById('jobs').getBoundingClientRect(); return { below: r.top >= j.bottom, inView: r.bottom <= innerHeight + 1, pageScrolls: document.documentElement.scrollHeight > innerHeight }; });
     assert(panel.below && panel.inView && !panel.pageScrolls, 'log panel is under the job list and stays in view: ' + JSON.stringify(panel));
     assert(await page.locator('#log-list > li').count() === 3, 'log lists every run');
@@ -173,7 +200,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForFunction(() => !document.getElementById('editor').open);
     let saved = await page.evaluate(() => window.calls.find(c => c[0] === 'save_job')[1]);
     assert(saved.original === 'Documents', 'edit names the original');
-    assert(JSON.stringify(saved.job) === JSON.stringify({ name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way', trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true, archive: { enabled: true, retention_days: 90 }, verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true, exclude: ['*.tmp'] }), 'edit round trip unchanged: ' + JSON.stringify(saved.job));
+    assert(JSON.stringify(saved.job) === JSON.stringify({ name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way', trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true, archive: { enabled: true, retention_days: 90 }, verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true, compare_contents: true, exclude: ['*.tmp'], include: ['*.docx', '*.pdf'], max_delete_percent: 40, bandwidth_limit_kbps: 2500 }), 'edit round trip unchanged: ' + JSON.stringify(saved.job));
 
     // new job, with a bad name first
     await page.click('#new-job');
@@ -190,6 +217,11 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.selectOption('#f-trigger', 'interval');
     await page.fill('#f-every', '2'); await page.selectOption('#f-every-unit', '3600');
     await page.check('#f-archive');
+    assert(await page.isHidden('#delete-limit-options') && await page.isHidden('#bandwidth-options'), 'limits closed until turned on');
+    await page.check('#f-bandwidth'); await page.fill('#f-bandwidth-mb', '0');
+    await page.click('#editor-save');
+    assert((await page.innerText('#editor-error')).includes('bandwidth limit must be above zero'), 'bad bandwidth limit explained');
+    await page.uncheck('#f-bandwidth');
     await page.click('#editor-save');
     await page.waitForSelector('#editor-error:not([hidden])');
     assert((await page.innerText('#editor-error')).includes('job name'), 'backend error shown in the form');
@@ -197,8 +229,29 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('#editor-save');
     await page.waitForFunction(() => !document.getElementById('editor').open);
     saved = await page.evaluate(() => window.calls.filter(c => c[0] === 'save_job').pop()[1]);
-    assert(saved.original === null && JSON.stringify(saved.job.trigger) === '{"type":"interval","every_secs":7200}' && saved.job.mode === 'two-way' && saved.job.archive.enabled === true && !('retention_days' in saved.job.archive) && saved.job.verify === false && saved.job.snapshot.enabled === false && saved.job.shadow_copy === true, 'new job built right: ' + JSON.stringify(saved.job));
+    assert(saved.original === null && JSON.stringify(saved.job.trigger) === '{"type":"interval","every_secs":7200}' && saved.job.mode === 'two-way' && saved.job.archive.enabled === true && !('retention_days' in saved.job.archive) && saved.job.verify === false && saved.job.snapshot.enabled === false && saved.job.shadow_copy === true && saved.job.compare_contents === false && saved.job.include.length === 0 && !('max_delete_percent' in saved.job) && !('bandwidth_limit_kbps' in saved.job), 'new job built right: ' + JSON.stringify(saved.job));
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 4);
+
+    // catalogue: built on request, then searched
+    await page.locator('.job').first().locator('button', { hasText: 'Catalogue' }).click();
+    await page.waitForFunction(() => document.getElementById('cat-note').textContent.startsWith('No catalogue yet'));
+    assert(await page.isHidden('#cat-body') && await page.innerText('#cat-build') === 'Build catalogue', 'catalogue: offers to build the first one');
+    await page.click('#cat-build');
+    await page.waitForSelector('#cat-body:not([hidden])');
+    assert((await page.innerText('#cat-note')).startsWith('Built 3 minutes ago from C:\\Users\\me\\Documents'), 'catalogue: says when it was built: ' + await page.innerText('#cat-note'));
+    assert(await page.locator('#cat-kinds tbody tr').count() === 5 && (await page.locator('#cat-kinds tbody tr').first().innerText()).includes('Images'), 'catalogue: kinds listed, biggest first');
+    assert((await page.locator('#cat-exts tbody tr').last().innerText()).includes('(no extension)') && (await page.locator('#cat-exts tbody tr').first().innerText()).includes('.jpg'), 'catalogue: types listed');
+    assert(await page.locator('#cat-sizes tbody tr').count() === 5, 'catalogue: empty size ranges are left out');
+    const widths = await page.$$eval('#cat-kinds .cat-bar', bars => bars.map(b => b.getBoundingClientRect().width));
+    assert(widths[0] > widths[1] && widths[1] > widths[4] && widths[4] > 0, 'catalogue: bars follow size: ' + widths);
+    assert((await page.innerText('#cat-dupes-note')).includes('would free') && (await page.innerText('#cat-problems')).includes('1 name Windows does not allow'), 'catalogue: duplicates and name problems shown');
+    await page.fill('#cat-search', '.pdf');
+    await page.waitForFunction(() => !document.getElementById('cat-found').hidden);
+    assert((await page.innerText('#cat-found')).includes('412 found. The first 1 are shown.') && (await page.innerText('#cat-results')).includes('Invoices/2024/jan.pdf'), 'catalogue: search finds files');
+    await shot(page, 'catalogue');
+    await page.evaluate(() => document.querySelector('#catalogue .cat-body').scrollTop = 10000);
+    await shot(page, 'catalogue-lower');
+    await page.click('#catalogue [data-close]');
 
     // preview, pause, delete, activity
     await page.locator('.job').first().locator('button', { hasText: 'Preview' }).click();
