@@ -35,6 +35,9 @@ pub struct Report {
     pub shadow_copied: usize,
     /// The destination was taken from the job's snapshot, not walked.
     pub used_snapshot: bool,
+    /// Files whose time differed but whose contents matched, so they were
+    /// not copied. Only their time was set.
+    pub matched_by_content: usize,
     /// Every file copied, with the size and time of the version copied.
     pub transfers: Vec<Transfer>,
     /// Total size of the files copied.
@@ -123,6 +126,9 @@ impl Report {
         );
         if self.verified > 0 {
             text.push_str(&format!(", {} verified", self.verified));
+        }
+        if self.matched_by_content > 0 {
+            text.push_str(&format!(", {} already matched", self.matched_by_content));
         }
         if self.shadow_copied > 0 {
             text.push_str(&format!(", {} from a shadow copy", self.shadow_copied));
@@ -580,6 +586,10 @@ mod tests {
             verify: true,
             snapshot: Default::default(),
             shadow_copy,
+            compare_contents: false,
+            max_delete_percent: None,
+            bandwidth_limit_kbps: None,
+            include: vec![],
             exclude: vec![],
         }
     }

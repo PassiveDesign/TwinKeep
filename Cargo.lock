@@ -2817,6 +2817,7 @@ dependencies = [
  "env_logger",
  "log",
  "passivesync-core",
+ "serde_json",
  "toml 1.2.1+spec-1.1.0",
 ]
 

@@ -14,6 +14,8 @@ use serde::Serialize;
 pub enum Phase {
     /// Reading the folders to work out what has changed.
     Scanning,
+    /// Comparing the contents of files that only differ by time.
+    Comparing,
     /// Carrying out the changes.
     Syncing,
 }
@@ -63,6 +65,11 @@ pub struct Tracker<'a> {
     within: u64,
     current: Option<String>,
     last_report: Option<Instant>,
+    /// Bandwidth limit: most bytes per second, when and since the run's
+    /// first copy began, and bytes copied since.
+    rate_limit: Option<u64>,
+    paced_from: Option<Instant>,
+    paced_bytes: u64,
 }
 
 impl<'a> Tracker<'a> {
@@ -77,7 +84,17 @@ impl<'a> Tracker<'a> {
             within: 0,
             current: None,
             last_report: None,
+            rate_limit: None,
+            paced_from: None,
+            paced_bytes: 0,
         }
+    }
+
+    /// Holds copying to at most `bytes_per_sec` on average, by pausing
+    /// whenever the run gets ahead of that rate.
+    pub fn limit_rate(mut self, bytes_per_sec: Option<u64>) -> Self {
+        self.rate_limit = bytes_per_sec.filter(|&limit| limit > 0);
+        self
     }
 
     /// A tracker that reports to nobody.
@@ -97,6 +114,19 @@ impl<'a> Tracker<'a> {
     pub fn bytes(&mut self, bytes: u64) {
         self.within = (self.within + bytes).min(self.weight);
         self.report(false);
+        self.pace(bytes);
+    }
+
+    fn pace(&mut self, bytes: u64) {
+        let Some(limit) = self.rate_limit else {
+            return;
+        };
+        let from = *self.paced_from.get_or_insert_with(Instant::now);
+        self.paced_bytes += bytes;
+        let due = Duration::from_secs_f64(self.paced_bytes as f64 / limit as f64);
+        if let Some(wait) = due.checked_sub(from.elapsed()) {
+            std::thread::sleep(wait);
+        }
     }
 
     /// The current action is over, whether or not it worked.
@@ -174,6 +204,24 @@ mod tests {
         tracker.finish();
         let p = seen.borrow().last().unwrap().clone();
         assert_eq!((p.percent, p.done, p.current), (100, 2, None));
+    }
+
+    #[test]
+    fn a_rate_limit_slows_copying_down() {
+        let sink = |_: &Progress| {};
+        let mut tracker =
+            Tracker::new(&sink, vec![ACTION_COST + 300_000]).limit_rate(Some(1_000_000));
+        let start = Instant::now();
+        tracker.begin(0, "f");
+        for _ in 0..3 {
+            tracker.bytes(100_000);
+        }
+        // 300 KB at 1 MB/s takes about 0.3 s.
+        assert!(
+            start.elapsed() >= Duration::from_millis(280),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

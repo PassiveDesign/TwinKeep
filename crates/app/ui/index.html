@@ -222,14 +222,41 @@
       </div>
 
       <div class="field">
+        <label class="check"><input type="checkbox" id="f-compare">
+          <span><b>Compare contents</b><small>When a file is the same size on both sides but its time differs, its contents are compared and it is only copied if they differ. Slower, since both copies are read. A job's first run always does this, so files already in the destination are not copied again.</small></span></label>
+      </div>
+
+      <div class="field">
         <label class="check"><input type="checkbox" id="f-deletes" checked>
           <span><b>Mirror deletions</b><small>When a file is deleted on one side, delete it on the other.</small></span></label>
+      </div>
+
+      <div class="field">
+        <label class="check"><input type="checkbox" id="f-delete-limit">
+          <span><b>Deletion limit</b><small>Stops a run that would delete more than this share of a side's files, which usually means a folder went missing. Applies from 10 deletions up. Run the job by hand with force to go ahead.</small></span></label>
+        <div class="sub" id="delete-limit-options">
+          <label>Stop above <input type="number" id="f-delete-percent" min="1" max="100" value="50" class="num"> % of files</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="check"><input type="checkbox" id="f-bandwidth">
+          <span><b>Bandwidth limit</b><small>Copies no faster than this, to leave room on the network for everything else.</small></span></label>
+        <div class="sub" id="bandwidth-options">
+          <label>At most <input type="number" id="f-bandwidth-mb" min="0.1" step="0.1" value="10" class="num"> MB/s</label>
+        </div>
       </div>
 
       <label class="field">
         <span>Exclude</span>
         <textarea id="f-exclude" rows="3" placeholder="*.tmp&#10;node_modules" spellcheck="false"></textarea>
         <small>One pattern per line. Matching files and folders are not synced.</small>
+      </label>
+
+      <label class="field">
+        <span>Include only</span>
+        <textarea id="f-include" rows="2" placeholder="*.pdf&#10;Invoices/**" spellcheck="false"></textarea>
+        <small>One pattern per line. When set, only matching files are synced. Leave empty to sync everything.</small>
       </label>
     </div>
     <p id="editor-error" class="form-error" role="alert" hidden></p>
@@ -247,6 +274,40 @@
   <div class="dialog-actions">
     <button type="button" class="ghost" data-close>Close</button>
     <button type="button" class="primary" id="preview-run">Run now</button>
+  </div>
+</dialog>
+
+<dialog id="catalogue" class="wide">
+  <div class="cat-head">
+    <h2 id="cat-title">Catalogue</h2>
+    <button type="button" id="cat-build">Refresh</button>
+  </div>
+  <p id="cat-note" class="muted"></p>
+  <div id="cat-progress" class="progress" hidden>
+    <progress max="100" aria-label="Catalogue progress"></progress>
+    <div class="progress-text"><span class="progress-figures"></span><span class="progress-file"></span></div>
+  </div>
+  <div id="cat-body" class="cat-body" hidden>
+    <div id="cat-tiles" class="cat-tiles"></div>
+    <section class="cat-section">
+      <h3><label for="cat-search">Find files</label></h3>
+      <input id="cat-search" type="search" placeholder="Words in the path, or .pdf for a type" autocomplete="off" spellcheck="false">
+      <p id="cat-found" class="muted" hidden></p>
+      <ol id="cat-results" class="cat-files"></ol>
+    </section>
+    <section class="cat-section"><h3>By kind</h3><table id="cat-kinds" class="cat-table"></table></section>
+    <section class="cat-section"><h3>By type</h3><table id="cat-exts" class="cat-table"></table></section>
+    <div class="cat-pair">
+      <section class="cat-section"><h3>By size</h3><table id="cat-sizes" class="cat-table"></table></section>
+      <section class="cat-section"><h3>By last change</h3><table id="cat-ages" class="cat-table"></table></section>
+    </div>
+    <section class="cat-section"><h3>By folder</h3><table id="cat-folders" class="cat-table"></table></section>
+    <section class="cat-section"><h3>Largest files</h3><ol id="cat-largest" class="cat-files"></ol></section>
+    <section class="cat-section" id="cat-dupes-section"><h3>Duplicates</h3><p id="cat-dupes-note" class="muted"></p><ol id="cat-dupes" class="cat-files"></ol></section>
+    <section class="cat-section" id="cat-problems-section"><h3>Names that may cause trouble</h3><div id="cat-problems"></div></section>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" class="ghost" data-close>Close</button>
   </div>
 </dialog>
 

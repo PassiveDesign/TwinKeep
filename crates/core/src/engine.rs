@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 use crate::archive;
+use crate::compare;
 use crate::exec;
 use crate::job::{Job, SyncMode};
 use crate::plan;
@@ -145,24 +146,24 @@ pub fn run_job_with(
     if !options.dry_run {
         on_progress(&Progress::scanning());
     }
-    let excludes = job.exclude_set()?;
+    let filter = job.filter()?;
     let scan_destination = || -> Result<_> {
         if job.destination.is_dir() {
-            scan(&job.destination, &excludes)
+            scan(&job.destination, &filter)
         } else {
             Ok(Default::default())
         }
     };
-    let scan_both = || -> Result<_> { Ok((scan(&job.source, &excludes)?, scan_destination()?)) };
+    let scan_both = || -> Result<_> { Ok((scan(&job.source, &filter)?, scan_destination()?)) };
 
     // A one-way job may know what is in its destination without walking it.
     let snapshot_file = snapshot::file(state_dir, &job.name);
     let remembered = if job.uses_snapshot() && !options.full_scan {
-        snapshot::load(&snapshot_file, job, &excludes)
+        snapshot::load(&snapshot_file, job, &filter)
     } else {
         None
     };
-    let source = scan(&job.source, &excludes)?;
+    let source = scan(&job.source, &filter)?;
     let used_snapshot = remembered.is_some();
     let (mut destination, scanned_at) = match remembered {
         Some((tree, scanned_at)) => (tree, scanned_at),
@@ -198,16 +199,30 @@ pub fn run_job_with(
         }
     }
 
+    // Files already in place with only a different time are not copied
+    // again: always on a job's first run, and on every run when asked.
+    let first_run = compare::is_first_run(state_dir, job);
+    let matched_by_content = if first_run || job.compare_contents {
+        compare::reconcile(job, &source, &mut destination, options.dry_run, on_progress)
+    } else {
+        0
+    };
+
     let plan = if two_way {
         plan::two_way(&source, &destination, &state, job.propagate_deletes)
     } else {
         plan::one_way(&source, &destination, job.propagate_deletes)
     };
 
+    if let (false, Some(limit)) = (options.force, job.max_delete_percent) {
+        check_deletions(&plan, &source, &destination, limit)?;
+    }
+
     let mut report = Report {
         planned: plan.actions.clone(),
         skipped: plan.skipped.clone(),
         used_snapshot,
+        matched_by_content,
         ..Default::default()
     };
     if options.dry_run {
@@ -230,7 +245,8 @@ pub fn run_job_with(
             _ => ACTION_COST,
         })
         .collect();
-    let mut tracker = Tracker::new(on_progress, weights);
+    let mut tracker = Tracker::new(on_progress, weights)
+        .limit_rate(job.bandwidth_limit_kbps.map(|kb| u64::from(kb) * 1000));
     exec::execute_tracked(job, &plan, &archive::new_stamp(), &mut report, &mut tracker);
 
     if !job.uses_snapshot() {
@@ -257,6 +273,12 @@ pub fn run_job_with(
         state.next(&source, &destination).save(&state_file)?;
     }
 
+    if first_run && report.errors.is_empty() {
+        if let Err(e) = compare::mark_set_up(state_dir, job) {
+            log::warn!("could not record the job's first run: {e}");
+        }
+    }
+
     if let (true, Some(days)) = (job.archive.enabled, job.archive.retention_days) {
         for root in [&job.source, &job.destination] {
             if let Err(e) = archive::prune(&job.archive_root(root), days) {
@@ -267,6 +289,43 @@ pub fn run_job_with(
         }
     }
     Ok(report)
+}
+
+/// Fewest file deletions the limit applies to, so tidying a small folder
+/// is never stopped.
+const DELETE_LIMIT_FLOOR: usize = 10;
+
+/// Stops a run that would delete more of a side's files than the job
+/// allows, which more often means a folder went missing than that someone
+/// meant to delete most of it.
+fn check_deletions(
+    plan: &plan::Plan,
+    source: &crate::scan::Tree,
+    destination: &crate::scan::Tree,
+    limit_percent: u8,
+) -> Result<()> {
+    for (side, tree, name) in [
+        (plan::Side::Source, source, "source"),
+        (plan::Side::Destination, destination, "destination"),
+    ] {
+        let deletes = plan
+            .actions
+            .iter()
+            .filter(
+                |a| matches!(a, plan::Action::Delete { side: s, is_dir: false, .. } if *s == side),
+            )
+            .count();
+        let files = tree.values().filter(|e| !e.is_dir).count();
+        if deletes >= DELETE_LIMIT_FLOOR && deletes * 100 > files * usize::from(limit_percent) {
+            bail!(
+                "this run would delete {deletes} of the {files} files in the {name} ({}%), \
+                 more than the {limit_percent}% this job allows. Check both folders are as \
+                 you expect, or run with force to go ahead",
+                deletes * 100 / files.max(1)
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

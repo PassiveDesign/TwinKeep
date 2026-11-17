@@ -35,6 +35,10 @@ fn realtime_job(root: &Path) -> Job {
         verify: false,
         snapshot: Default::default(),
         shadow_copy: false,
+        compare_contents: false,
+        max_delete_percent: None,
+        bandwidth_limit_kbps: None,
+        include: vec![],
     }
 }
 

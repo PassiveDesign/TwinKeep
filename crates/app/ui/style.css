@@ -227,7 +227,37 @@ input.num { width: 76px; }
 .plan { margin: 0 0 12px; padding: 10px 10px 10px 40px; overflow: auto; background: var(--bg); border-radius: 6px; max-height: 50vh; white-space: pre-wrap; overflow-wrap: anywhere; }
 .plan:empty { display: none; }
 
+dialog.wide { width: min(780px, calc(100vw - 32px)); }
+.cat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.cat-head h2 { margin: 0; overflow-wrap: anywhere; }
+#cat-note { margin: 6px 0 8px; overflow-wrap: anywhere; }
+.cat-body { overflow-y: auto; min-height: 0; display: grid; gap: 14px; padding-right: 4px; margin-bottom: 12px; }
+.cat-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.cat-tile { background: var(--bg); border-radius: 8px; padding: 8px 10px; display: grid; gap: 1px; }
+.cat-tile .label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.cat-tile b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.cat-tile small { color: var(--muted); font-size: 12px; }
+.cat-section { display: grid; gap: 6px; min-width: 0; }
+.cat-section h3 { margin: 0; font-size: 14px; }
+.cat-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.cat-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.cat-table th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 0 6px 3px; border-bottom: 1px solid var(--line); }
+.cat-table td { padding: 3px 6px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-table .num { text-align: right; width: 84px; font-variant-numeric: tabular-nums; }
+.cat-table .name { width: 34%; }
+.cat-table .bar-col { width: auto; }
+.cat-table .cat-bar { display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--accent); }
+.cat-pair .cat-table .name { width: 40%; }
+.cat-pair .cat-table .num { width: 64px; }
+.cat-files { margin: 0; padding-left: 22px; font-size: 13px; display: grid; gap: 2px; max-height: 260px; overflow-y: auto; }
+.cat-files > li > span:first-child { overflow-wrap: anywhere; }
+.cat-files > li > .muted { margin-left: 8px; white-space: nowrap; }
+.cat-problem { display: grid; gap: 2px; margin-bottom: 6px; font-size: 13px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+input[type="search"] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--bg); width: 100%; }
+
 @media (max-width: 700px) {
+  .cat-pair { grid-template-columns: minmax(0, 1fr); }
   .bar { flex-wrap: wrap; gap: 10px; }
   .job { grid-template-columns: minmax(0, 1fr); }
   .job-side { justify-items: start; }

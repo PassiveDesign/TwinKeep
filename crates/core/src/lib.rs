@@ -5,6 +5,8 @@
 //! `runner` keeps jobs running in real time or on a schedule.
 
 pub mod archive;
+pub mod catalogue;
+pub mod compare;
 pub mod config;
 pub mod engine;
 pub mod exec;
