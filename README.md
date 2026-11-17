@@ -17,8 +17,10 @@ and tray icon, and a command line tool. They share the same jobs.
 | Verification | Optionally read each copy back and compare its **checksum** with the source |
 | Destination snapshot | One-way jobs can **remember what is in the destination** instead of reading through it on every run, for large folders and network shares |
 | Files in use | On Windows, a file locked by another program can be copied from a **shadow copy** |
-| Deletions | Carried across by default; can be turned off |
-| Exclusions | Glob patterns such as `*.tmp` or `node_modules` |
+| Files already in place | A job's **first run compares contents** where only the times differ, so files already in the destination are not copied again. **Compare contents** does this on every run |
+| Deletions | Carried across by default; can be turned off. A **deletion limit** stops a run that would delete too much of a side |
+| Bandwidth | An optional **limit** on how fast a job copies |
+| Filters | **Exclude** patterns such as `*.tmp` or `node_modules`, and **include** patterns such as `*.pdf` to sync only some files |
 
 ## Preferences
 
@@ -73,6 +75,13 @@ Around the list:
 - **Closing the window keeps it running** in the system tray. Click the tray
   icon to bring the window back, or right-click it to pause syncing or quit.
 - **Preview** shows what a run would change without changing anything.
+- **Catalogue** reads the job's source folder and shows what it holds: totals,
+  space by kind (Documents, Images, Video...) and by file type, by size and
+  by age, the biggest folders and files, duplicate files and the space they
+  waste, and names that may fail on Windows (too long, characters such as `?`,
+  names differing only by case). Its Find box searches the file list. A
+  catalogue is kept, so it opens instantly next time; Refresh reads the
+  folder again.
 - **Pause syncing** stops real-time and scheduled jobs until you resume.
   Running a job by hand still works.
 - **Activity** lists runs across all jobs that changed files or failed since
@@ -113,14 +122,20 @@ passivesync sync documents --dry-run   # show what would happen
 passivesync sync documents             # run once now
 passivesync run                        # keep all triggered jobs running
 passivesync log documents --errors     # past runs that had a problem
+passivesync catalogue documents        # file types, sizes, duplicates, ...
+passivesync catalogue documents --search ".pdf invoice"
 passivesync job export jobs.toml       # save every job to a file
 passivesync job import jobs.toml       # add the jobs from a file, turned off
 ```
 
 Add `--verify` to `job add` to check every copy by checksum, `--snapshot` to
 remember the destination between runs, and, on Windows, `--shadow-copy` to
-copy locked files through a shadow copy. `sync --full-scan` reads through the destination
-even when the job keeps a snapshot.
+copy locked files through a shadow copy. `--include <glob>` syncs only matching
+files, `--compare-contents` checks contents when only times differ,
+`--max-delete-percent 50` stops a run that would delete more than half a side's
+files, and `--bandwidth-limit 5000` copies at most 5,000 KB/s.
+`sync --full-scan` reads through the destination even when the job keeps a
+snapshot.
 
 ### Windows
 
@@ -230,7 +245,11 @@ copy = "delta"                   # or "whole-file"
 propagate_deletes = true
 verify = true                    # check each copy against the source by checksum
 shadow_copy = true               # Windows: copy locked files from a shadow copy
+compare_contents = false         # compare contents when only times differ
+max_delete_percent = 50          # optional: stop before deleting more than this
+bandwidth_limit_kbps = 5000      # optional: most KB per second copied
 exclude = ["*.tmp", "~$*"]
+include = []                     # optional: only sync files matching these
 
 [jobs.trigger]
 type = "realtime"                # or "manual", "interval", "cron"
@@ -269,6 +288,26 @@ changed on both sides, the newer one wins and the other version is always
 kept: in the archive if it is on, otherwise beside the file as
 `name (conflict <time>).ext`. If a file was deleted on one side and edited on
 the other, the edit wins.
+
+**Files already in place.** On a job's first run (and the first run after its
+source or destination changes), files with the same size on both sides but
+different times are compared byte by byte. Where they match, the
+destination's time is set to the source's and nothing is copied; in a two-way
+job they are not treated as conflicts. Later runs trust times again unless the
+job has **Compare contents** on. The run's summary says how many already
+matched.
+
+**Deletion limit.** With a limit set, a run that would delete more than that
+percentage of the files on either side stops with an error instead. It only
+applies from 10 deletions up, so tidying a small folder is never stopped. A run
+by hand with force goes ahead.
+
+**Bandwidth limit.** Copying pauses whenever the run gets ahead of the limit,
+so it holds to that rate on average across all the job's files.
+
+**Include patterns.** When a job has include patterns, only files that match
+them are synced, and folders that hold no matching file are left out. Exclude
+patterns still apply on top.
 
 **Delta copies.** The changed file is compared with the existing copy in
 128 KiB blocks and only differing blocks are rewritten in place. This cuts
@@ -394,6 +433,8 @@ crates/core   passivesync-core: the engine, usable by any front end
   state.rs      what a two-way job remembers between runs
   joblog.rs     the per-job log files
   snapshot.rs   the remembered picture of a one-way job's destination
+  compare.rs    comparing contents of files that differ only by time
+  catalogue.rs  the catalogue of a job's source folder
   shadow.rs     reading locked files through a Windows shadow copy
   settings.rs   preferences that apply to every job
   platform.rs   low priority, wake timers and keep-awake, per operating system
@@ -425,6 +466,7 @@ Not built yet:
 - A full audit that compares every file on both sides by checksum.
 - Restoring a file from the archive through the app.
 - Cached block checksums, so delta copies need not read the destination.
+- Tagging PDFs by their contents, and searching inside them, in the catalogue.
 
 Known limits:
 
