@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Local, TimeDelta};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -263,5 +264,76 @@ impl Job {
             Some(path) => path.clone(),
             None => root.join(crate::INTERNAL_DIR).join("archive"),
         }
+    }
+}
+
+impl Trigger {
+    /// Checks the trigger's own settings, as `Job::validate` does, for a
+    /// trigger that is not part of a saved job yet.
+    pub fn check(&self) -> Result<()> {
+        match self {
+            Trigger::Interval { every_secs: 0 } => bail!("the timer must be above zero"),
+            Trigger::Realtime {
+                rescan_secs: Some(0),
+                ..
+            } => bail!("the check time must be above zero"),
+            Trigger::Cron { expression } => {
+                cron::Schedule::from_str(expression)
+                    .with_context(|| format!("bad cron expression \"{expression}\""))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// When the job is next due to run on its own, after `now` and up to
+    /// `until`, at most `limit` times. `last` is when it last finished.
+    ///
+    /// A timer counts from the end of the run before, and so does a
+    /// real-time job's regular check; the runs a real-time job makes when
+    /// files change cannot be foreseen and are not listed. The times are a
+    /// forecast for display: a long run or a computer asleep moves them.
+    pub fn upcoming(
+        &self,
+        last: Option<DateTime<Local>>,
+        now: DateTime<Local>,
+        until: DateTime<Local>,
+        limit: usize,
+    ) -> Vec<DateTime<Local>> {
+        let every = match self {
+            Trigger::Manual => return Vec::new(),
+            Trigger::Cron { expression } => {
+                let Ok(schedule) = cron::Schedule::from_str(expression) else {
+                    return Vec::new();
+                };
+                return schedule
+                    .after(&now)
+                    .take_while(|t| *t <= until)
+                    .take(limit)
+                    .collect();
+            }
+            Trigger::Interval { every_secs } => *every_secs,
+            Trigger::Realtime {
+                rescan_secs: Some(secs),
+                ..
+            } => *secs,
+            Trigger::Realtime { .. } => return Vec::new(),
+        };
+        let Some(step) = TimeDelta::try_seconds(every as i64).filter(|s| *s > TimeDelta::zero())
+        else {
+            return Vec::new();
+        };
+        let mut next = last.map_or(now + step, |last| last + step);
+        if next <= now {
+            // Overdue: it runs at the next tick, then counts from there.
+            let behind = (now - next).num_seconds() / step.num_seconds() + 1;
+            next += step * behind as i32;
+        }
+        let mut times = Vec::new();
+        while next <= until && times.len() < limit {
+            times.push(next);
+            next += step;
+        }
+        times
     }
 }

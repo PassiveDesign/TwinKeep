@@ -7,50 +7,94 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="bar">
-  <h1>PassiveSync</h1>
+<header class="top">
+  <div class="logo" aria-label="PassiveSync">passive<span>sync</span></div>
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-jobs" aria-selected="true" aria-controls="view-jobs">Jobs</button>
     <button role="tab" id="tab-activity" aria-selected="false" aria-controls="view-activity">Activity</button>
     <button role="tab" id="tab-prefs" aria-selected="false" aria-controls="view-prefs">Preferences</button>
   </nav>
   <div class="bar-actions">
-    <button id="pause" class="ghost" aria-pressed="false">Pause syncing</button>
     <button id="import-jobs" class="ghost" title="Add jobs from a file exported earlier">Import</button>
     <button id="export-jobs" class="ghost" title="Save every job to a file">Export</button>
-    <button id="new-job" class="primary">New job</button>
+    <button id="pause" aria-pressed="false" aria-keyshortcuts="P">Pause syncing</button>
+    <button id="new-job" class="primary" aria-keyshortcuts="N">New job</button>
   </div>
 </header>
 
-<div id="banner-error" class="banner bad" role="alert" hidden></div>
-<div id="banner-info" class="banner info" role="status" hidden></div>
-<div id="banner-admin" class="banner warn" hidden></div>
-<div id="banner-paused" class="banner warn" hidden>
-  Syncing is paused. Real-time and scheduled jobs will not run until you resume. You can still run a job by hand.
+<div class="banners">
+  <div id="banner-error" class="banner bad" role="alert" hidden></div>
+  <div id="banner-info" class="banner info" role="status" hidden></div>
+  <div id="banner-admin" class="banner warn" hidden></div>
+  <div id="banner-paused" class="banner warn" hidden>
+    <b>Syncing is paused.</b> Real-time and scheduled jobs will not run until you resume. You can still run a job by hand.
+  </div>
 </div>
 
 <main id="view-jobs" role="tabpanel" aria-labelledby="tab-jobs">
-  <div id="jobs" class="jobs"></div>
-  <div id="no-jobs" class="empty" hidden>
-    <h2>No jobs yet</h2>
-    <p>A job syncs one folder to another, as a one-way backup or a two-way sync.</p>
-    <button class="primary" id="new-job-empty">Create your first job</button>
-  </div>
-  <section id="log" class="logpanel" aria-labelledby="log-title" hidden>
-    <div class="log-head">
-      <h2 id="log-title">Log</h2>
-      <span id="log-note" class="muted"></span>
-      <label class="check"><input type="checkbox" id="log-errors"> <span>Errors only</span></label>
-      <button type="button" class="ghost" id="log-clear">Clear log</button>
+  <section class="overview" aria-labelledby="ov-title">
+    <div class="ov-head">
+      <h2 id="ov-title">Last 18 hours, next 6</h2>
+      <div class="range" role="group" aria-label="Time shown">
+        <button type="button" class="chip" data-range="day" aria-pressed="true">24h</button>
+        <button type="button" class="chip" data-range="week" aria-pressed="false">7d</button>
+      </div>
+      <div class="key" aria-hidden="true">
+        <span><i class="k-done"></i>changed files</span>
+        <span><i class="k-quiet"></i>nothing to do</span>
+        <span><i class="k-warn"></i>with errors</span>
+        <span><i class="k-fail"></i>failed</span>
+        <span><i class="k-next"></i>due</span>
+      </div>
     </div>
-    <ul id="log-list" class="activity log-list"></ul>
-    <p class="muted log-path">Saved in <code id="log-path"></code></p>
+    <div class="grid">
+      <div class="grid-head"><span class="cap" id="job-count"></span><div class="axis" id="axis"></div></div>
+      <div id="jobs" class="jobs" role="list" aria-label="Jobs"></div>
+    </div>
   </section>
+
+  <div class="detail">
+    <section id="job-detail" class="hero" aria-live="polite"></section>
+    <section id="log" class="logpanel" aria-labelledby="log-title" hidden>
+      <div class="log-head">
+        <h2 id="log-title">Log</h2>
+        <span id="log-note" class="muted"></span>
+        <label class="check"><input type="checkbox" id="log-errors"> <span>Errors only</span></label>
+        <button type="button" class="ghost small" id="log-clear">Clear log</button>
+      </div>
+      <ul id="log-list" class="log-list"></ul>
+      <p class="muted log-path">Saved in <code id="log-path"></code></p>
+    </section>
+  </div>
+
+  <aside id="inspector" class="inspector" aria-label="Selected job"></aside>
+
+  <div id="no-jobs" class="empty" hidden>
+    <span class="cap">Jobs · none yet</span>
+    <h2>A job keeps one folder in step with another.</h2>
+    <p class="lead">As a one-way backup, where the destination is made to match the source, or a two-way sync, where changes on either side are carried across. The destination can be another drive or a network share.</p>
+    <div class="empty-actions">
+      <button class="primary" id="new-job-empty">Create your first job</button>
+      <button id="import-jobs-empty">Import jobs from a file</button>
+    </div>
+    <ol class="steps">
+      <li><b>Pick two folders</b><span>A source, and where it should go.</span></li>
+      <li><b>Choose when it runs</b><span>In real time, on a timer, daily, or only when you say.</span></li>
+      <li><b>Preview, then run</b><span>See what will change before anything is copied.</span></li>
+    </ol>
+  </div>
 </main>
 
 <main id="view-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>
+  <section class="act-chart" aria-label="Runs over time">
+    <div class="ov-head">
+      <h2 id="act-title">Runs that changed files or failed</h2>
+      <span id="act-sum" class="muted"></span>
+    </div>
+    <div id="act-lane"></div>
+  </section>
   <ul id="activity" class="activity"></ul>
-  <div id="no-activity" class="empty" hidden>
+  <div id="no-activity" class="empty small" hidden>
     <h2>Nothing yet</h2>
     <p>Runs that change files, and runs that fail, are listed here while the app is open.</p>
   </div>
@@ -58,65 +102,80 @@
 
 <main id="view-prefs" role="tabpanel" aria-labelledby="tab-prefs" hidden>
   <form id="prefs" class="prefs" novalidate>
+    <div class="prefs-head"><h2>Preferences</h2><span class="muted">Changes are saved as you make them.</span></div>
+
+    <h3 class="cap">Appearance</h3>
     <section class="pref">
-      <label for="p-theme"><b>Appearance</b></label>
-      <select id="p-theme">
-        <option value="system">Match the system</option>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>
-      <fieldset class="ways" id="p-ways">
-        <legend>Colourway</legend>
-        <label class="way"><input type="radio" name="colourway" value="classic"><span class="swatch" data-way="classic"></span>Classic</label>
-        <label class="way"><input type="radio" name="colourway" value="forest"><span class="swatch" data-way="forest"></span>Forest</label>
-        <label class="way"><input type="radio" name="colourway" value="ocean"><span class="swatch" data-way="ocean"></span>Ocean</label>
-        <label class="way"><input type="radio" name="colourway" value="ember"><span class="swatch" data-way="ember"></span>Ember</label>
-        <label class="way"><input type="radio" name="colourway" value="violet"><span class="swatch" data-way="violet"></span>Violet</label>
-        <label class="way"><input type="radio" name="colourway" value="mono"><span class="swatch" data-way="mono"></span>Mono</label>
+      <div class="pref-text"><label for="p-theme"><b>Light or dark</b></label><small>Or follow the system, changing when it does.</small></div>
+      <div class="pref-ctl">
+        <select id="p-theme">
+          <option value="system">Match the system</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+    </section>
+    <section class="pref">
+      <div class="pref-text"><b id="ways-label">Accent</b><small>Used for the running job, the selection and the main button. Warnings and errors keep their own colours.</small></div>
+      <fieldset class="ways pref-ctl" id="p-ways" aria-labelledby="ways-label">
+        <legend class="visually-hidden">Colourway</legend>
+        <label class="way" title="Classic"><input type="radio" name="colourway" value="classic"><span class="swatch" data-way="classic"></span><span class="way-name">Classic</span></label>
+        <label class="way" title="Forest"><input type="radio" name="colourway" value="forest"><span class="swatch" data-way="forest"></span><span class="way-name">Forest</span></label>
+        <label class="way" title="Ocean"><input type="radio" name="colourway" value="ocean"><span class="swatch" data-way="ocean"></span><span class="way-name">Ocean</span></label>
+        <label class="way" title="Ember"><input type="radio" name="colourway" value="ember"><span class="swatch" data-way="ember"></span><span class="way-name">Ember</span></label>
+        <label class="way" title="Violet"><input type="radio" name="colourway" value="violet"><span class="swatch" data-way="violet"></span><span class="way-name">Violet</span></label>
+        <label class="way" title="Mono"><input type="radio" name="colourway" value="mono"><span class="swatch" data-way="mono"></span><span class="way-name">Mono</span></label>
       </fieldset>
     </section>
 
+    <h3 class="cap">Start-up</h3>
     <section class="pref">
-      <label class="check"><input type="checkbox" id="p-startup">
-        <span><b>Open PassiveSync at start-up</b><small>Starts when you sign in to the computer, hidden in the system tray, so real-time and scheduled jobs run without you opening it.</small></span></label>
+      <div class="pref-text"><label for="p-startup"><b>Open PassiveSync at start-up</b></label><small>Starts when you sign in to the computer, hidden in the system tray, so real-time and scheduled jobs run without you opening it.</small></div>
+      <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-startup"></div>
     </section>
 
+    <h3 class="cap">Running jobs</h3>
     <section class="pref">
-      <label for="p-parallel"><b>Jobs running at the same time</b></label>
-      <input type="number" id="p-parallel" min="1" max="16" class="num">
-      <small>When more jobs than this are due, the rest wait their turn. Use 1 to run jobs one after another.</small>
+      <div class="pref-text"><label for="p-parallel"><b>Jobs running at the same time</b></label><small>When more jobs than this are due, the rest wait their turn. Use 1 to run jobs one after another.</small></div>
+      <div class="pref-ctl"><input type="number" id="p-parallel" min="1" max="16" class="num"></div>
     </section>
-
     <section class="pref">
-      <label class="check"><input type="checkbox" id="p-low">
-        <span><b>Run jobs at low priority</b><small>Syncing uses the processor and disk only when other programs are not asking for them. Jobs may take longer.</small></span></label>
+      <div class="pref-text"><label for="p-low"><b>Run jobs at low priority</b></label><small>Syncing uses the processor and disk only when other programs are not asking for them. Jobs may take longer.</small></div>
+      <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-low"></div>
     </section>
 
     <!-- Windows only: hidden elsewhere. -->
+    <h3 class="cap" id="p-windows-head" hidden>Windows</h3>
     <section class="pref" id="p-wake-section" hidden>
-      <label class="check"><input type="checkbox" id="p-wake">
-        <span><b>Wake the computer for scheduled jobs</b><small>Wakes the computer from sleep a minute before a job set to a daily time or custom schedule, and keeps it awake until the job ends. PassiveSync must be left running, and Windows must allow wake timers in its power settings. It cannot start a computer that is shut down.</small></span></label>
+      <div class="pref-text"><label for="p-wake"><b>Wake the computer for scheduled jobs</b></label><small>Wakes the computer from sleep a minute before a job set to a daily time or custom schedule, and keeps it awake until the job ends. PassiveSync must be left running, and Windows must allow wake timers in its power settings. It cannot start a computer that is shut down.</small></div>
+      <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-wake"></div>
     </section>
-
-    <!-- Windows only: hidden elsewhere. -->
     <section class="pref" id="p-admin-section" hidden>
-      <label class="check"><input type="checkbox" id="p-admin">
-        <span><b>Run as administrator</b><small>Starts PassiveSync with administrator rights so jobs can reach files a normal account is denied. Windows asks for permission each time the app starts. Drive letters mapped to network shares may not be visible to an administrator, so use \\server\share paths for those.</small></span></label>
-      <p id="p-admin-state" class="muted"></p>
-      <button type="button" id="p-admin-restart" hidden>Restart as administrator now</button>
+      <div class="pref-text"><label for="p-admin"><b>Run as administrator</b></label><small>Starts PassiveSync with administrator rights so jobs can reach files a normal account is denied. Windows asks for permission each time the app starts. Drive letters mapped to network shares may not be visible to an administrator, so use \\server\share paths for those.</small></div>
+      <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-admin"></div>
+      <div class="pref-state"><p id="p-admin-state" class="muted"></p><button type="button" id="p-admin-restart" hidden>Restart as administrator now</button></div>
     </section>
 
     <p id="prefs-error" class="form-error" role="alert" hidden></p>
-    <p class="muted">Changes are saved as you make them.</p>
   </form>
 </main>
 
-<footer class="foot">Jobs are saved in <code id="config-path"></code></footer>
+<footer class="status">
+  <span class="mode" id="status-mode">Syncing</span>
+  <span id="status-running"></span>
+  <span id="status-failing" class="bad-text"></span>
+  <span id="status-next"></span>
+  <span class="keys" aria-hidden="true"><span><b>J K</b> move</span><span><b>N</b> new</span><span><b>E</b> edit</span><span><b>R</b> run</span><span><b>P</b> pause</span></span>
+  <span class="foot">Jobs are saved in <code id="config-path"></code></span>
+</footer>
 
-<dialog id="editor">
+<div id="tip" class="tip" role="tooltip" hidden></div>
+
+<dialog id="editor" class="sheet" aria-labelledby="editor-title">
   <form id="editor-form" method="dialog" novalidate>
-    <h2 id="editor-title">New job</h2>
+    <div class="sheet-head"><span class="cap" id="editor-kind">New job</span><h2 id="editor-title">New job</h2><span class="muted small-note">Esc to close</span></div>
     <div class="form-body">
+      <h3 class="cap">Basics</h3>
       <label class="field">
         <span>Name</span>
         <input id="f-name" required maxlength="60" autocomplete="off" spellcheck="false">
@@ -126,7 +185,7 @@
       <div class="field">
         <label for="f-source">Source</label>
         <div class="with-button">
-          <input id="f-source" required autocomplete="off" spellcheck="false">
+          <input id="f-source" class="mono" required autocomplete="off" spellcheck="false">
           <button type="button" class="browse" data-for="f-source">Browse</button>
         </div>
       </div>
@@ -134,7 +193,7 @@
       <div class="field">
         <label for="f-destination">Destination</label>
         <div class="with-button">
-          <input id="f-destination" required autocomplete="off" spellcheck="false">
+          <input id="f-destination" class="mono" required autocomplete="off" spellcheck="false">
           <button type="button" class="browse" data-for="f-destination">Browse</button>
         </div>
         <small>A local folder, or a network share such as \\server\share\folder</small>
@@ -148,8 +207,9 @@
           <span><b>Two-way sync</b><small>Changes on either side are carried to the other.</small></span></label>
       </fieldset>
 
+      <h3 class="cap">When it runs</h3>
       <div class="field">
-        <label for="f-trigger">When to run</label>
+        <label for="f-trigger" class="visually-hidden">When to run</label>
         <select id="f-trigger">
           <option value="manual">Only when I run it</option>
           <option value="realtime">In real time, as files change</option>
@@ -174,11 +234,13 @@
           <label>At <input type="time" id="f-daily" value="02:00"></label>
         </div>
         <div class="sub" data-trigger="cron">
-          <input id="f-cron" placeholder="0 30 2 * * *" autocomplete="off" spellcheck="false" aria-label="Cron expression">
+          <input id="f-cron" class="mono" placeholder="0 30 2 * * *" autocomplete="off" spellcheck="false" aria-label="Cron expression">
           <small>Six fields: second, minute, hour, day of month, month, day of week.</small>
         </div>
+        <div id="schedule" class="schedule" aria-live="polite"></div>
       </div>
 
+      <h3 class="cap">Copying</h3>
       <fieldset class="field choices">
         <legend>Copy method</legend>
         <label><input type="radio" name="copy" value="whole-file" checked>
@@ -187,25 +249,17 @@
           <span><b>Delta</b><small>Only the changed parts are copied. Best for large files that change a little.</small></span></label>
       </fieldset>
 
-      <div class="field">
-        <label class="check"><input type="checkbox" id="f-archive">
-          <span><b>Keep old versions</b><small>Files that are overwritten or deleted are moved to an archive first.</small></span></label>
-        <div class="sub" id="archive-options">
-          <label>Keep for <input type="number" id="f-retention" min="1" class="num" placeholder="always"> days</label>
-          <label for="f-archive-path">Archive folder</label>
-          <div class="with-button">
-            <input id="f-archive-path" placeholder="Default: a .passivesync folder inside the synced folder" autocomplete="off" spellcheck="false">
-            <button type="button" class="browse" data-for="f-archive-path">Browse</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="field">
+      <div class="field opt">
         <label class="check"><input type="checkbox" id="f-verify">
           <span><b>Checksum verify</b><small>Each copy is read back and compared with the original. Slower, and a copy that does not match is reported and never kept.</small></span></label>
       </div>
 
-      <div class="field" id="snapshot-field">
+      <div class="field opt">
+        <label class="check"><input type="checkbox" id="f-compare">
+          <span><b>Compare contents</b><small>When a file is the same size on both sides but its time differs, its contents are compared and it is only copied if they differ. Slower, since both copies are read. A job's first run always does this, so files already in the destination are not copied again.</small></span></label>
+      </div>
+
+      <div class="field opt" id="snapshot-field">
         <label class="check"><input type="checkbox" id="f-snapshot">
           <span><b>Destination snapshot</b><small>For large folders and network shares. Runs use a saved snapshot of the destination instead of reading through all of it each time. Only use this when nothing else changes the destination: a change made there by hand is not noticed until the next full check.</small></span></label>
         <div class="sub" id="snapshot-options">
@@ -216,30 +270,12 @@
       </div>
 
       <!-- Windows only: hidden elsewhere. -->
-      <div class="field" id="shadow-field" hidden>
+      <div class="field opt" id="shadow-field" hidden>
         <label class="check"><input type="checkbox" id="f-shadow">
           <span><b>Shadow copy</b><small>When a file cannot be read because another program has it locked, it is copied from a Windows shadow copy of the drive instead. Needs "Run as administrator" in Preferences, and works for local drives, not network shares.</small></span></label>
       </div>
 
-      <div class="field">
-        <label class="check"><input type="checkbox" id="f-compare">
-          <span><b>Compare contents</b><small>When a file is the same size on both sides but its time differs, its contents are compared and it is only copied if they differ. Slower, since both copies are read. A job's first run always does this, so files already in the destination are not copied again.</small></span></label>
-      </div>
-
-      <div class="field">
-        <label class="check"><input type="checkbox" id="f-deletes" checked>
-          <span><b>Mirror deletions</b><small>When a file is deleted on one side, delete it on the other.</small></span></label>
-      </div>
-
-      <div class="field">
-        <label class="check"><input type="checkbox" id="f-delete-limit">
-          <span><b>Deletion limit</b><small>Stops a run that would delete more than this share of a side's files, which usually means a folder went missing. Applies from 10 deletions up. Run the job by hand with force to go ahead.</small></span></label>
-        <div class="sub" id="delete-limit-options">
-          <label>Stop above <input type="number" id="f-delete-percent" min="1" max="100" value="50" class="num"> % of files</label>
-        </div>
-      </div>
-
-      <div class="field">
+      <div class="field opt">
         <label class="check"><input type="checkbox" id="f-bandwidth">
           <span><b>Bandwidth limit</b><small>Copies no faster than this, to leave room on the network for everything else.</small></span></label>
         <div class="sub" id="bandwidth-options">
@@ -247,15 +283,45 @@
         </div>
       </div>
 
+
+      <h3 class="cap">Safety</h3>
+      <div class="field opt">
+        <label class="check"><input type="checkbox" id="f-archive">
+          <span><b>Keep old versions</b><small>Files that are overwritten or deleted are moved to an archive first.</small></span></label>
+        <div class="sub" id="archive-options">
+          <label>Keep for <input type="number" id="f-retention" min="1" class="num" placeholder="always"> days</label>
+          <label for="f-archive-path">Archive folder</label>
+          <div class="with-button">
+            <input id="f-archive-path" class="mono" placeholder="Default: a .passivesync folder inside the synced folder" autocomplete="off" spellcheck="false">
+            <button type="button" class="browse" data-for="f-archive-path">Browse</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field opt">
+        <label class="check"><input type="checkbox" id="f-deletes" checked>
+          <span><b>Mirror deletions</b><small>When a file is deleted on one side, delete it on the other.</small></span></label>
+      </div>
+
+      <div class="field opt">
+        <label class="check"><input type="checkbox" id="f-delete-limit">
+          <span><b>Deletion limit</b><small>Stops a run that would delete more than this share of a side's files, which usually means a folder went missing. Applies from 10 deletions up. Run the job by hand with force to go ahead.</small></span></label>
+        <div class="sub" id="delete-limit-options">
+          <label>Stop above <input type="number" id="f-delete-percent" min="1" max="100" value="50" class="num"> % of files</label>
+        </div>
+      </div>
+
+
+      <h3 class="cap">Filters</h3>
       <label class="field">
         <span>Exclude</span>
-        <textarea id="f-exclude" rows="3" placeholder="*.tmp&#10;node_modules" spellcheck="false"></textarea>
+        <textarea id="f-exclude" class="mono" rows="3" placeholder="*.tmp&#10;node_modules" spellcheck="false"></textarea>
         <small>One pattern per line. Matching files and folders are not synced.</small>
       </label>
 
       <label class="field">
         <span>Include only</span>
-        <textarea id="f-include" rows="2" placeholder="*.pdf&#10;Invoices/**" spellcheck="false"></textarea>
+        <textarea id="f-include" class="mono" rows="2" placeholder="*.pdf&#10;Invoices/**" spellcheck="false"></textarea>
         <small>One pattern per line. When set, only matching files are synced. Leave empty to sync everything.</small>
       </label>
     </div>
@@ -267,9 +333,10 @@
   </form>
 </dialog>
 
-<dialog id="preview">
-  <h2 id="preview-title">Preview</h2>
+<dialog id="preview" class="wide">
+  <div class="dialog-head"><span class="cap">Preview</span><h2 id="preview-title">Preview</h2></div>
   <p id="preview-note" class="muted"></p>
+  <div id="preview-sum" class="sums" hidden></div>
   <ol id="preview-list" class="plan"></ol>
   <div class="dialog-actions">
     <button type="button" class="ghost" data-close>Close</button>
@@ -277,9 +344,9 @@
   </div>
 </dialog>
 
-<dialog id="catalogue" class="wide">
+<dialog id="catalogue" class="wide tall">
   <div class="cat-head">
-    <h2 id="cat-title">Catalogue</h2>
+    <div><span class="cap">Catalogue</span><h2 id="cat-title">Catalogue</h2></div>
     <button type="button" id="cat-build">Refresh</button>
   </div>
   <p id="cat-note" class="muted"></p>
@@ -290,21 +357,21 @@
   <div id="cat-body" class="cat-body" hidden>
     <div id="cat-tiles" class="cat-tiles"></div>
     <section class="cat-section">
-      <h3><label for="cat-search">Find files</label></h3>
-      <input id="cat-search" type="search" placeholder="Words in the path, or .pdf for a type" autocomplete="off" spellcheck="false">
+      <h3 class="cap"><label for="cat-search">Find files</label></h3>
+      <input id="cat-search" class="mono" type="search" placeholder="Words in the path, or .pdf for a type" autocomplete="off" spellcheck="false">
       <p id="cat-found" class="muted" hidden></p>
       <ol id="cat-results" class="cat-files"></ol>
     </section>
-    <section class="cat-section"><h3>By kind</h3><table id="cat-kinds" class="cat-table"></table></section>
-    <section class="cat-section"><h3>By type</h3><table id="cat-exts" class="cat-table"></table></section>
+    <section class="cat-section"><h3 class="cap">By kind</h3><table id="cat-kinds" class="cat-table"></table></section>
+    <section class="cat-section"><h3 class="cap">By type</h3><table id="cat-exts" class="cat-table"></table></section>
     <div class="cat-pair">
-      <section class="cat-section"><h3>By size</h3><table id="cat-sizes" class="cat-table"></table></section>
-      <section class="cat-section"><h3>By last change</h3><table id="cat-ages" class="cat-table"></table></section>
+      <section class="cat-section"><h3 class="cap">By size</h3><table id="cat-sizes" class="cat-table"></table></section>
+      <section class="cat-section"><h3 class="cap">By last change</h3><table id="cat-ages" class="cat-table"></table></section>
     </div>
-    <section class="cat-section"><h3>By folder</h3><table id="cat-folders" class="cat-table"></table></section>
-    <section class="cat-section"><h3>Largest files</h3><ol id="cat-largest" class="cat-files"></ol></section>
-    <section class="cat-section" id="cat-dupes-section"><h3>Duplicates</h3><p id="cat-dupes-note" class="muted"></p><ol id="cat-dupes" class="cat-files"></ol></section>
-    <section class="cat-section" id="cat-problems-section"><h3>Names that may cause trouble</h3><div id="cat-problems"></div></section>
+    <section class="cat-section"><h3 class="cap">By folder</h3><table id="cat-folders" class="cat-table"></table></section>
+    <section class="cat-section"><h3 class="cap">Largest files</h3><ol id="cat-largest" class="cat-files"></ol></section>
+    <section class="cat-section" id="cat-dupes-section"><h3 class="cap">Duplicates</h3><p id="cat-dupes-note" class="muted"></p><ol id="cat-dupes" class="cat-files"></ol></section>
+    <section class="cat-section" id="cat-problems-section"><h3 class="cap">Names that may cause trouble</h3><div id="cat-problems"></div></section>
   </div>
   <div class="dialog-actions">
     <button type="button" class="ghost" data-close>Close</button>

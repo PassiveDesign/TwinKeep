@@ -26,7 +26,7 @@ use passivesync_core::snapshot;
 use passivesync_core::state::State;
 use passivesync_core::{
     config, engine, run_job, run_job_with, Config, Job, Progress, Report, RunOptions, Settings,
-    Theme,
+    Theme, Trigger,
 };
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
@@ -40,6 +40,15 @@ const MINIMIZED_FLAG: &str = "--minimized";
 
 /// How many past runs the Activity view keeps.
 const ACTIVITY_LIMIT: usize = 200;
+
+/// How far back the timeline remembers runs, in days.
+const MARK_DAYS: i64 = 8;
+/// Most runs the timeline remembers for one job.
+const MARK_LIMIT: usize = 3000;
+/// Most forecast runs sent for one job.
+const UPCOMING_LIMIT: usize = 200;
+/// How the app writes local times.
+const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 struct App {
     config_path: PathBuf,
@@ -64,6 +73,9 @@ struct Inner {
     paused: bool,
     status: HashMap<String, Status>,
     activity: VecDeque<Entry>,
+    /// Recent runs of each job for the timeline, oldest first. Unlike the
+    /// log, this has the quiet runs too, from while the app has been open.
+    marks: HashMap<String, VecDeque<Mark>>,
     /// Size of each job's source folder, once measured.
     folders: HashMap<String, Folder>,
     /// Jobs waiting to be measured.
@@ -76,11 +88,54 @@ struct Inner {
 #[derive(Clone, Default, Serialize)]
 struct Status {
     running: bool,
+    /// Local time the run under way started.
+    started: Option<String>,
     /// How far along the run under way is.
     progress: Option<Progress>,
     last: Option<Entry>,
     /// Set while a failing real-time job waits to try again.
     retry: Option<Retry>,
+}
+
+/// One run on the timeline.
+#[derive(Clone, Serialize)]
+struct Mark {
+    /// Local time the run finished.
+    at: String,
+    /// Local time it started, when known. Runs read back from the log only
+    /// have the time they finished.
+    started: Option<String>,
+    ok: bool,
+    changes: u64,
+    errors: u64,
+    /// What the run did, in one line.
+    text: String,
+}
+
+impl Mark {
+    fn of(entry: &Entry, started: Option<String>) -> Mark {
+        Mark {
+            at: entry.at.clone(),
+            started,
+            ok: entry.ok,
+            changes: entry.changes,
+            errors: entry.errors,
+            text: entry.text.clone(),
+        }
+    }
+}
+
+/// Oldest time the timeline keeps, in the form the app writes times.
+fn mark_cutoff() -> String {
+    (chrono::Local::now() - chrono::TimeDelta::days(MARK_DAYS))
+        .format(TIME_FORMAT)
+        .to_string()
+}
+
+fn parse_time(at: &str) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    let naive = chrono::NaiveDateTime::parse_from_str(at, TIME_FORMAT).ok()?;
+    chrono::Local.from_local_datetime(&naive).earliest()
 }
 
 #[derive(Clone, Serialize)]
@@ -102,6 +157,8 @@ struct Folder {
 struct JobView {
     job: Job,
     running: bool,
+    /// Local time the run under way started.
+    started: Option<String>,
     progress: Option<Progress>,
     last: Option<Entry>,
     retry: Option<Retry>,
@@ -144,6 +201,7 @@ impl App {
         let mut inner = self.lock();
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = true;
+        status.started = Some(chrono::Local::now().format(TIME_FORMAT).to_string());
         status.progress = None;
         status.retry = None;
     }
@@ -176,8 +234,15 @@ impl App {
         let status = inner.status.entry(job.to_string()).or_default();
         status.running = false;
         status.progress = None;
+        let started = status.started.take();
         let repeat = status.last.as_ref().is_some_and(|last| entry.repeats(last));
         status.last = Some(entry.clone());
+        let cutoff = mark_cutoff();
+        let marks = inner.marks.entry(job.to_string()).or_default();
+        marks.push_back(Mark::of(&entry, started));
+        while marks.len() > MARK_LIMIT || marks.front().is_some_and(|m| m.at < cutoff) {
+            marks.pop_front();
+        }
         if manual || (notable && !repeat) {
             if let Err(error) = joblog::append(&self.log_dir, &entry) {
                 log::warn!("could not write the job log: {error}");
@@ -338,6 +403,7 @@ fn snapshot(app: Shared) -> Snapshot {
                 JobView {
                     job: job.clone(),
                     running: status.running,
+                    started: status.started,
                     progress: status.progress,
                     last: status.last,
                     retry: status.retry,
@@ -403,6 +469,9 @@ fn save_job(
             if let Some(status) = inner.status.remove(&old) {
                 inner.status.insert(job.name.clone(), status);
             }
+            if let Some(marks) = inner.marks.remove(&old) {
+                inner.marks.insert(job.name.clone(), marks);
+            }
             inner.folders.remove(&old);
         }
         // The source or what is left out may have changed.
@@ -425,6 +494,7 @@ fn delete_job(handle: AppHandle, app: Shared, name: String) -> Result<(), String
             return Err(error);
         }
         inner.status.remove(&name);
+        inner.marks.remove(&name);
         inner.folders.remove(&name);
         // A later job of the same name must not inherit this one's memory.
         let _ = std::fs::remove_file(State::file(&app.state_dir, &name));
@@ -690,6 +760,89 @@ fn clear_job_log(app: Shared, name: String) -> Result<(), String> {
     joblog::clear(&app.log_dir, &name).map_err(|e| e.to_string())
 }
 
+/// A job's line on the timeline.
+#[derive(Serialize)]
+struct Lane {
+    name: String,
+    /// Runs since the start of the range, oldest first.
+    marks: Vec<Mark>,
+    /// When it is due to run on its own, up to the end of the range.
+    upcoming: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Timeline {
+    /// The app's local time now, which the page draws the timeline around.
+    now: String,
+    lanes: Vec<Lane>,
+}
+
+/// When a job with this trigger would run on its own over the next
+/// `hours`, for the preview in the job editor.
+#[tauri::command(async)]
+fn forecast(trigger: Trigger, hours: u32) -> Result<Vec<String>, String> {
+    trigger.check().map_err(text)?;
+    let now = chrono::Local::now();
+    let until = now + chrono::TimeDelta::hours(hours.into());
+    Ok(trigger
+        .upcoming(None, now, until, UPCOMING_LIMIT)
+        .iter()
+        .map(|t| t.format(TIME_FORMAT).to_string())
+        .collect())
+}
+
+/// Runs of every job from `back_hours` ago, and the runs due in the next
+/// `ahead_hours`.
+#[tauri::command(async)]
+fn timeline(app: Shared, back_hours: u32, ahead_hours: u32) -> Timeline {
+    let now = chrono::Local::now();
+    let from = (now - chrono::TimeDelta::hours(back_hours.into()))
+        .format(TIME_FORMAT)
+        .to_string();
+    let until = now + chrono::TimeDelta::hours(ahead_hours.into());
+    let inner = app.lock();
+    let lanes = inner
+        .config
+        .jobs
+        .iter()
+        .map(|job| {
+            let marks: Vec<Mark> = inner
+                .marks
+                .get(&job.name)
+                .map(|marks| marks.iter().filter(|m| m.at >= from).cloned().collect())
+                .unwrap_or_default();
+            let last = inner
+                .marks
+                .get(&job.name)
+                .and_then(|marks| marks.back())
+                .map(|m| m.at.as_str())
+                .or_else(|| {
+                    let status = inner.status.get(&job.name)?;
+                    status.last.as_ref().map(|e| e.at.as_str())
+                })
+                .and_then(parse_time);
+            let upcoming = if job.enabled {
+                job.trigger
+                    .upcoming(last, now, until, UPCOMING_LIMIT)
+                    .iter()
+                    .map(|t| t.format(TIME_FORMAT).to_string())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Lane {
+                name: job.name.clone(),
+                marks,
+                upcoming,
+            }
+        })
+        .collect();
+    Timeline {
+        now: now.format(TIME_FORMAT).to_string(),
+        lanes,
+    }
+}
+
 /// Writes every job to a file the person picked.
 #[tauri::command(async)]
 fn export_jobs(app: Shared, path: PathBuf) -> Result<usize, String> {
@@ -712,6 +865,7 @@ fn import_jobs(handle: AppHandle, app: Shared, path: PathBuf) -> Result<Import, 
         for name in &import.added {
             // Nothing left behind by an old job of the same name applies.
             inner.status.remove(name);
+            inner.marks.remove(name);
             let _ = std::fs::remove_file(State::file(&app.state_dir, name));
             snapshot::forget(&app.state_dir, name);
             let _ = joblog::clear(&app.log_dir, name);
@@ -796,15 +950,22 @@ fn main() {
     let mut inner = Inner::default();
     match Config::load(&config_path) {
         Ok(config) => {
-            // Show how each job last went, from its log, until it runs again.
+            // Show how each job last went, from its log, until it runs again,
+            // and put its logged runs on the timeline.
             let log_dir = joblog::log_dir(&config_path);
+            let cutoff = mark_cutoff();
             for job in &config.jobs {
-                if let Some(last) = joblog::read(&log_dir, &job.name, 1)
-                    .ok()
-                    .and_then(|mut entries| entries.pop())
-                {
-                    inner.status.entry(job.name.clone()).or_default().last = Some(last);
+                let entries = joblog::read(&log_dir, &job.name, 500).unwrap_or_default();
+                if let Some(last) = entries.first() {
+                    inner.status.entry(job.name.clone()).or_default().last = Some(last.clone());
                 }
+                let marks: VecDeque<Mark> = entries
+                    .iter()
+                    .rev()
+                    .filter(|e| e.at >= cutoff)
+                    .map(|e| Mark::of(e, None))
+                    .collect();
+                inner.marks.insert(job.name.clone(), marks);
             }
             inner.config = config;
         }
@@ -863,6 +1024,8 @@ fn main() {
             set_paused,
             job_log,
             clear_job_log,
+            timeline,
+            forecast,
             save_settings,
             restart_as_admin,
             export_jobs,

@@ -21,7 +21,7 @@ const mock = () => {
       last: { at: back(5), job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived; wrote 12 of 12 bytes', details: [], changes: 2, errors: 0 } },
     { job: { name: 'Projects', source: 'C:\\Projects', destination: 'D:\\Mirror\\Projects', enabled: true, mode: 'two-way',
         trigger: { type: 'cron', expression: '0 30 2 * * *' }, copy: 'whole-file', propagate_deletes: true, archive: { enabled: false }, verify: false },
-      running: true, progress: { phase: 'syncing', percent: 42, current: 'src\\engine\\plan.rs', done: 118, total: 2340 }, retry: null, last: null, folder: null },
+      running: true, started: back(3), progress: { phase: 'syncing', percent: 42, current: 'src\\engine\\plan.rs', done: 118, total: 2340 }, retry: null, last: null, folder: null },
     { job: { name: 'Photos', source: 'C:\\Photos', destination: 'E:\\Photos', enabled: false, mode: 'one-way',
         trigger: { type: 'interval', every_secs: 300 }, copy: 'whole-file', propagate_deletes: false, archive: { enabled: false }, verify: false },
       running: false, retry: null, folder: { stats: null, error: 'reading C:\\Photos: not found' },
@@ -32,9 +32,14 @@ const mock = () => {
       // an entry from before runs were counted
       last: { at: back(180), job: 'Music', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: a.mp3: Access is denied.', 'Failed: b.mp3: Access is denied.'] } },
   ];
+  if (window.noJobs) jobs.length = 0;
   const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\config.toml', load_error: null,
     settings: { theme: 'system', colourway: 'classic', start_at_login: false, max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
   window.calls = []; let onChanged = () => {};
+  // the runs on the timeline: Documents changed files, found nothing to do, and failed once; Projects is due in an hour
+  const timelineFor = () => ({ now: back(0), lanes: state.jobs.map(({ job }) => ({ name: job.name,
+    marks: job.name === 'Documents' ? [{ at: back(300), started: back(302), ok: false, changes: 0, errors: 1, text: 'destination folder is not reachable' }, { at: back(60), started: back(61), ok: true, changes: 0, errors: 0, text: 'Up to date' }, { at: back(5), started: back(6), ok: true, changes: 2, errors: 0, text: '1 created, 1 updated' }] : [],
+    upcoming: job.name === 'Projects' ? [back(-60)] : [] })) });
   const g = (name, files, bytes) => ({ name, files, bytes });
   window.catView = { job: 'Documents', root: 'C:\\Users\\me\\Documents', built_at: back(3), took_ms: 4200, summary: {
     files: 18204, folders: 1312, bytes: 5 * 1024 ** 3 + 300 * 1024 ** 2, unreadable: 0, empty_files: 12, empty_folders: 3, deepest: 9,
@@ -58,6 +63,8 @@ const mock = () => {
         { at: '2026-11-11 15:10:00', job: 'Documents', ok: false, text: 'destination folder \\\\nas\\backups\\Documents is not reachable', details: [] },
       ] };
       if (cmd === 'clear_job_log') { window.logCleared = true; return; }
+      if (cmd === 'timeline') return timelineFor();
+      if (cmd === 'forecast') { if (args.trigger.type === 'cron' && args.trigger.expression === 'nonsense') throw 'bad cron expression "nonsense"'; return [back(-30), back(-150), back(-270)]; }
       if (cmd === 'catalogue') return window.catBuilt ? window.catView : null;
       if (cmd === 'build_catalogue') { window.catBuilt = true; return window.catView; }
       if (cmd === 'search_catalogue') return { rows: [{ path: 'Invoices/2024/jan.pdf', size: 52000, mtime_ms: 0 }], found: args.query === '.pdf' ? 412 : 1 };
@@ -103,10 +110,35 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     if (scheme === 'dark') { assert(errors.length === 0, 'dark: no errors ' + errors); await page.close(); continue; }
     assert(await page.locator('.job').count() === 4, 'four jobs drawn');
     const card = (n) => page.locator('.job').nth(n);
-    assert((await card(1).innerText()).includes('Daily at 02:30'), 'daily cron described');
-    assert(await card(1).locator('button', { hasText: 'Run now' }).isDisabled(), 'running job cannot be run again');
-    assert((await card(0).innerText()).includes('Checksum verified'), 'verify shown on the card');
-    assert((await card(0).innerText()).includes('Destination snapshot') && (await card(0).innerText()).includes('Shadow copy') && !(await card(1).innerText()).includes('snapshot'), 'snapshot and shadow copy shown on the card');
+    const detail = page.locator('#job-detail'), inspector = page.locator('#inspector');
+    // picking a job shows it in full under the list
+    const pick = async (n) => { const name = await card(n).locator('h3').innerText(); await card(n).locator('h3').click(); await page.waitForFunction((x) => document.getElementById('detail-name')?.textContent === x, name); };
+    const button = (text) => detail.locator('button', { hasText: text });
+    await pick(1);
+    assert((await detail.innerText()).includes('Daily at 02:30'), 'daily cron described');
+    assert(await button('Run now').isDisabled(), 'running job cannot be run again');
+    assert(!(await inspector.innerText()).includes('snapshot'), 'snapshot is not listed for a two-way job');
+    await pick(0);
+    assert(await page.locator('#inspector .flags li.on', { hasText: 'Checksum verify' }).count() === 1, 'verify shown for the job');
+    assert(await page.locator('#inspector .flags li.on', { hasText: 'Destination snapshot, full check every 12 hours' }).count() === 1 && await page.locator('#inspector .flags li.on', { hasText: 'Shadow copy' }).count() === 1, 'snapshot and shadow copy shown for the job');
+    assert((await inspector.innerText()).includes('*.docx, *.pdf') && (await inspector.innerText()).includes('At most 2.5 MB/s'), 'filters and limits shown for the job');
+
+    // the timeline: a lane per job with its runs, the run under way and runs due
+    await page.waitForFunction(() => document.querySelectorAll('.job .lane').length === 4 && document.querySelector('.job .lane .b'));
+    const lane = (n) => card(n).locator('.lane');
+    assert(await lane(0).locator('.b.done').count() === 1 && await lane(0).locator('.b.quiet').count() === 1 && await lane(0).locator('.b.fail').count() === 1, 'lane: runs that changed files, found nothing, and failed are told apart');
+    assert(await lane(1).locator('.b.run').count() === 1 && await lane(1).locator('.b.next').count() === 1, 'lane: the run under way and the run due');
+    assert(await lane(0).locator('.watch').count() === 1 && await lane(1).locator('.watch').count() === 0, 'lane: a real-time job shows it is watching');
+    assert(await page.locator('.job .lane .now').count() === 4 && (await page.innerText('#axis')).includes('now'), 'lane: now is marked, and the axis is labelled');
+    await lane(0).locator('.b.fail').hover({ force: true });
+    assert(!(await page.isHidden('#tip')) && (await page.innerText('#tip')).includes('Failed') && (await page.innerText('#tip')).includes('not reachable'), 'lane: a mark says what the run did');
+    await page.mouse.move(0, 0);
+    await page.click('[data-range="week"]');
+    await page.waitForFunction(() => document.getElementById('ov-title').textContent === 'This week');
+    assert(await page.evaluate(() => window.calls.some(c => c[0] === 'timeline' && c[1].backHours === 144 && c[1].aheadHours === 24)), 'range: a week asks for six days back and one ahead');
+    await page.click('[data-range="day"]');
+    assert((await page.innerText('#status-running')).includes('1 running') && (await page.innerText('#status-failing')).includes('1 needs attention') && (await page.innerText('#status-next')).includes('Projects'), 'status bar: running, failing, and next due: ' + await page.innerText('footer.status'));
+    await shot(page, 'timeline');
 
     await page.waitForSelector('#log-list li');
     assert(await page.innerText('#log-title') === 'Log of "Documents"' && await card(0).getAttribute('aria-current') === 'true', 'first job is selected to start with');
@@ -115,24 +147,28 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(await status(0) === 'Up to date. Watching for changes.', 'status: up to date: ' + await status(0));
     assert(await status(1) === 'Running now…', 'status: running');
     // the progress bar of a running job
-    const bar = card(1).locator('.progress progress'), barText = () => card(1).locator('.progress-text').innerText();
-    assert(await page.locator('.job .progress').count() === 1, 'only the running job has a progress bar');
+    assert(await page.locator('#job-detail .progress').count() === 0, 'a job not running has no progress bar');
+    await pick(1);
+    const bar = detail.locator('.progress progress'), barText = () => detail.locator('.progress-text').innerText();
+    assert(await page.locator('#job-detail .progress').count() === 1 && await card(1).locator('.glyph').innerText() === '42%', 'the running job has a progress bar, and its row shows the figure');
     assert(await bar.evaluate(el => el.value) === 42 && (await barText()).includes('42% · 118 of 2,340') && (await barText()).includes('src\\engine\\plan.rs'), 'progress: percentage, count and current file: ' + await barText());
     await page.evaluate(() => { window.marked = document.querySelectorAll('.job')[1]; window.fire({ job: 'Projects', progress: { phase: 'syncing', percent: 77, current: 'docs\\guide.md', done: 1802, total: 2340 } }); });
     assert(await bar.evaluate(el => el.value) === 77 && (await barText()).includes('77% · 1,802 of 2,340') && (await barText()).includes('docs\\guide.md'), 'progress: follows the run: ' + await barText());
+    assert(await card(1).locator('.glyph').innerText() === '77%' && await detail.locator('.fig').innerText() === '77%', 'progress: the row and the figure follow the run');
     assert(await page.evaluate(() => window.marked === document.querySelectorAll('.job')[1]), 'progress: the list is not redrawn for it');
     await page.evaluate(() => window.fire({ job: 'Projects', progress: { phase: 'scanning', percent: 0, current: null, done: 0, total: 0 } }));
     assert(await bar.evaluate(el => el.matches(':indeterminate')) && (await barText()).includes('Checking the folders'), 'progress: undecided while the folders are read');
     await page.evaluate(() => window.fire({ job: 'Projects', progress: { phase: 'syncing', percent: 42, current: 'src\\engine\\plan.rs', done: 118, total: 2340 } }));
     assert((await status(2)).startsWith('Turned off'), 'status: off');
     assert((await status(3)).includes('Failed 3 times in a row. Waiting before the next try, at 15:02:00.'), 'status: back-off is shown');
-    await card(2).locator('.switch input').check();
+    await pick(2);
+    await detail.locator('.switch input').check();
     await page.waitForFunction(() => document.querySelectorAll('.job')[2].innerText.includes('Needs attention: the source is empty'));
-    assert(await page.locator('button', { hasText: 'Run anyway' }).count() === 1, 'blocked job offers override');
-    assert(await page.innerText('#log-title') === 'Log of "Photos"', 'using a job selects it');
+    assert(await page.locator('button', { hasText: 'Run anyway' }).count() === 1 && await button('Run anyway').count() === 1, 'blocked job offers override');
+    assert(await page.innerText('#log-title') === 'Log of "Photos"', 'picking a job shows its log');
 
     // last run and folder sections
-    const facts = async (n, which) => (await card(n).locator(`.fact.${which} li`).allInnerTexts()).join(' | ');
+    const facts = async (n, which) => { await pick(n); return (await page.locator(`#inspector .fact.${which} li`).allInnerTexts()).join(' | '); };
     assert(await facts(0, 'last-run') === '5 minutes ago | 2 changes | 0 errors', 'last run: ' + await facts(0, 'last-run'));
     assert(await facts(1, 'last-run') === 'Not run yet', 'last run: none yet');
     assert(await facts(2, 'last-run') === '1 day ago | 0 changes | 1 error', 'last run failed: ' + await facts(2, 'last-run'));
@@ -142,7 +178,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(await facts(2, 'folder') === 'Cannot be read', 'folder: unreadable');
     assert(await facts(3, 'folder') === '900 bytes | 1 file | 0 folders | 2 not readable', 'folder: small, partly unreadable: ' + await facts(3, 'folder'));
     const gaps = await page.evaluate(() => { const c = [...document.querySelectorAll('.job')].map(e => e.getBoundingClientRect()); return c[1].top - c[0].bottom; });
-    assert(gaps <= 8, 'jobs sit close together: ' + gaps + 'px');
+    assert(gaps <= 1, 'jobs sit in one table: ' + gaps + 'px');
 
     // the log panel at the bottom follows the selected job
     await card(0).locator('h3').click();
@@ -163,6 +199,20 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await card(0).focus(); await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('#log-list > li').length === 3);
     assert(await page.innerText('#log-title') === 'Log of "Documents"', 'a job can be selected from the keyboard');
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press('j');
+    await page.waitForFunction(() => document.getElementById('detail-name').textContent === 'Projects');
+    await page.keyboard.press('k');
+    await page.waitForFunction(() => document.getElementById('detail-name').textContent === 'Documents');
+    assert(true, 'J and K move through the jobs');
+    await page.keyboard.press('e');
+    await page.waitForSelector('#editor[open]');
+    assert(await page.inputValue('#f-name') === 'Documents', 'E edits the selected job');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('editor').open);
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press('r');
+    assert(await page.evaluate(() => window.calls.some(c => c[0] === 'run_now' && c[1].name === 'Documents')), 'R runs the selected job');
     await shot(page, `log`);
     await page.click('#log-clear');
     await page.waitForFunction(() => document.querySelectorAll('#log-list li').length === 0);
@@ -184,17 +234,20 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForSelector('#banner-error:not([hidden])');
     assert((await page.innerText('#banner-error')).includes('Could not import: C:\\Picked\\jobs.toml is not a PassiveSync jobs file'), 'a bad import file is explained');
     await page.click('#banner-error'); await page.click('#banner-info');
-    await card(4).locator('button', { hasText: 'Delete' }).click();
+    await button('Delete').click();
     await page.click('#confirm-ok');
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 4);
     assert(await page.innerText('#log-title') === 'Log of "Music"', 'deleting the selected job selects a neighbour');
-    await card(3).locator('button', { hasText: 'Delete' }).click();
+    await button('Delete').click();
     await page.click('#confirm-ok');
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 3);
 
     // edit round trip keeps every setting
-    await page.locator('.job').first().locator('button', { hasText: 'Edit' }).click();
+    await pick(0);
+    await button('Edit').click();
     await page.waitForSelector('#editor[open]');
+    await page.waitForFunction(() => document.getElementById('schedule').innerText.includes('Runs as soon as files change'));
+    assert((await page.innerText('#schedule')).includes('checks everything every 15 minutes'), 'editor: the schedule is described: ' + await page.innerText('#schedule'));
     await shot(page, `editor`);
     await page.click('#editor-save');
     await page.waitForFunction(() => !document.getElementById('editor').open);
@@ -214,8 +267,15 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(await page.isVisible('#snapshot-options') && await page.inputValue('#f-snapshot-hours') === '24', 'snapshot option opens its settings, 24 hours to start');
     await page.check('input[name="mode"][value="two-way"]');
     assert(await page.isDisabled('#f-snapshot') && await page.isVisible('#snapshot-two-way') && await page.isHidden('#snapshot-options'), 'snapshot is not offered for two-way sync');
+    await page.selectOption('#f-trigger', 'cron');
+    await page.fill('#f-cron', 'nonsense');
+    await page.waitForFunction(() => document.getElementById('schedule').innerText.includes('bad cron expression'));
+    assert(true, 'editor: a schedule the app cannot read is explained before saving');
     await page.selectOption('#f-trigger', 'interval');
     await page.fill('#f-every', '2'); await page.selectOption('#f-every-unit', '3600');
+    await page.waitForFunction(() => document.getElementById('schedule').innerText.includes('Runs 3 times in the next 24 hours'));
+    assert(await page.locator('#schedule .lane .b.next').count() === 3 && await page.evaluate(() => window.calls.some(c => c[0] === 'forecast' && c[1].trigger.every_secs === 7200)), 'editor: the runs to come are drawn as the form changes');
+    await shot(page, 'editor-schedule');
     await page.check('#f-archive');
     assert(await page.isHidden('#delete-limit-options') && await page.isHidden('#bandwidth-options'), 'limits closed until turned on');
     await page.check('#f-bandwidth'); await page.fill('#f-bandwidth-mb', '0');
@@ -233,7 +293,8 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 4);
 
     // catalogue: built on request, then searched
-    await page.locator('.job').first().locator('button', { hasText: 'Catalogue' }).click();
+    await pick(0);
+    await button('Catalogue').click();
     await page.waitForFunction(() => document.getElementById('cat-note').textContent.startsWith('No catalogue yet'));
     assert(await page.isHidden('#cat-body') && await page.innerText('#cat-build') === 'Build catalogue', 'catalogue: offers to build the first one');
     await page.click('#cat-build');
@@ -254,15 +315,17 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('#catalogue [data-close]');
 
     // preview, pause, delete, activity
-    await page.locator('.job').first().locator('button', { hasText: 'Preview' }).click();
+    await button('Preview').click();
     await page.waitForSelector('#preview-list li');
+    assert(await page.locator('#preview-list li.op-u').count() === 1 && await page.locator('#preview-list li.op-d').count() === 1 && (await page.innerText('#preview-sum')).includes('files to copy'), 'preview: changes are counted by kind');
     await shot(page, `preview`);
     await page.click('#preview-run');
     assert(await page.evaluate(() => window.calls.some(c => c[0] === 'run_now' && c[1].name === 'Documents' && c[1].force === false)), 'preview can start the run');
     await page.click('#pause');
     await page.waitForSelector('#banner-paused:not([hidden])');
-    assert(await page.innerText('#pause') === 'Resume syncing', 'pause toggles');
-    await page.locator('.job').nth(3).locator('button', { hasText: 'Delete' }).click();
+    assert(await page.innerText('#pause') === 'Resume syncing' && (await page.innerText('#status-mode')).toLowerCase() === 'paused', 'pause toggles, and the status bar says so');
+    await pick(3);
+    await button('Delete').click();
     await page.click('#confirm-ok');
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 3);
     assert(true, 'delete asks then removes');
@@ -272,7 +335,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.selectOption('#p-theme', 'dark');
     await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    assert(darkBg === 'rgb(21, 23, 28)', 'dark theme applies on a light system: ' + darkBg);
+    assert(darkBg === 'rgb(17, 17, 19)', 'dark theme applies on a light system: ' + darkBg);
     await page.fill('#p-parallel', '4'); await page.locator('#p-parallel').blur();
     // colourways
     const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
@@ -291,8 +354,8 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.selectOption('#p-theme', 'dark');
     await page.locator('.way:has(input[value="forest"])').click();
     await page.waitForFunction(() => document.documentElement.dataset.colourway === 'forest');
-    const family = await page.evaluate(async () => { await document.fonts.ready; return { body: getComputedStyle(document.body).fontFamily, loaded: document.fonts.check('500 14px Figtree') && [...document.fonts].some(f => f.family.includes('Figtree') && f.status === 'loaded') }; });
-    assert(family.body.startsWith('Figtree') && family.loaded, 'the page is set in Figtree and the font loads: ' + JSON.stringify(family));
+    const family = await page.evaluate(async () => { await document.fonts.ready; await document.fonts.load('400 14px "JetBrains Mono"'); return { body: getComputedStyle(document.body).fontFamily, path: getComputedStyle(document.querySelector('#config-path')).fontFamily, loaded: ['IBM Plex Sans', 'JetBrains Mono'].every(name => [...document.fonts].some(f => f.family.includes(name) && f.status === 'loaded')) }; });
+    assert(family.body.includes('IBM Plex Sans') && family.path.includes('JetBrains Mono') && family.loaded, 'the page is set in Plex Sans, paths in JetBrains Mono, and both load: ' + JSON.stringify(family));
     await page.check('#p-startup');
     await page.check('#p-low'); await page.check('#p-wake'); await page.check('#p-admin');
     await page.waitForSelector('#p-admin-restart:not([hidden])');
@@ -332,13 +395,26 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.selectOption('#p-theme', 'light');
     await page.waitForFunction(() => document.documentElement.dataset.mode === 'light');
     const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    assert(bg === 'rgb(245, 246, 248)', 'light theme applies on a dark system: ' + bg);
-    assert(await page.isHidden('#p-wake-section') && await page.isHidden('#p-admin-section') && await page.isVisible('#p-startup') && await page.isVisible('#p-low'), 'Windows-only preferences are left out elsewhere');
+    assert(bg === 'rgb(246, 246, 244)', 'light theme applies on a dark system: ' + bg);
+    assert(await page.isHidden('#p-wake-section') && await page.isHidden('#p-admin-section') && await page.isHidden('#p-windows-head') && await page.isVisible('#p-startup') && await page.isVisible('#p-low'), 'Windows-only preferences are left out elsewhere');
     await page.click('#tab-jobs');
-    assert(!(await page.locator('.job').first().innerText()).includes('Shadow copy'), 'no shadow copy chip elsewhere');
+    assert(!(await page.innerText('#inspector')).includes('Shadow copy'), 'no shadow copy option elsewhere');
     await page.click('#new-job');
     assert(await page.isHidden('#shadow-field') && await page.isEnabled('#f-snapshot'), 'shadow copy is Windows only, snapshots are not');
     await page.click('#editor [data-close]');
+    await page.close();
+  }
+  // no jobs yet
+  {
+    const page = await browser.newPage({ viewport: { width: 980, height: 700 }, colorScheme: 'dark' });
+    await page.addInitScript(() => { window.noJobs = true; });
+    await page.addInitScript(mock); await page.goto('file://' + path.join(ui, 'index.html'));
+    await page.waitForSelector('#no-jobs:not([hidden])');
+    assert(await page.isHidden('.overview') && await page.isHidden('#inspector') && await page.isVisible('#new-job-empty') && await page.isVisible('#import-jobs-empty'), 'with no jobs, the page explains what a job is and offers to make or import one');
+    await shot(page, 'empty');
+    await page.keyboard.press('n');
+    await page.waitForSelector('#editor[open]');
+    assert(true, 'N starts a new job');
     await page.close();
   }
   // narrow window

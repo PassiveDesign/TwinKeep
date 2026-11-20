@@ -1,6 +1,10 @@
 // The PassiveSync window. It holds no state of its own beyond what is on
 // screen: it asks the app for a snapshot, draws it, and asks again whenever
 // the app says something changed.
+//
+// The jobs view is one row per job, each with a lane of time: the runs it
+// made, the run under way and the runs it is due to make. The job picked in
+// the list is shown in full underneath, with its log and its settings.
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -13,11 +17,17 @@ function h(tag, props = {}, ...children) {
   for (const [key, value] of Object.entries(props)) {
     if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
     else if (key === "class") el.className = value;
+    else if (key === "style") el.style.cssText = value;
     else if (key in el) el[key] = value;
     else el.setAttribute(key, value);
   }
   el.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
   return el;
+}
+
+/** A button with its keyboard shortcut shown beside the label. */
+function keyed(label, key, props = {}) {
+  return h("button", { ...props, "aria-keyshortcuts": key }, label, h("kbd", { "aria-hidden": "true" }, key));
 }
 
 let snapshot = {
@@ -35,6 +45,7 @@ let snapshot = {
 async function refresh() {
   snapshot = await invoke("snapshot");
   render();
+  loadTimeline();
 }
 
 /** Runs a command and shows its error, if any, in the page banner. */
@@ -52,7 +63,7 @@ function showError(message) {
   banner.hidden = false;
 }
 
-// ---------------------------------------------------------------- drawing
+// ------------------------------------------------------------------ words
 
 function describeTrigger(trigger) {
   switch (trigger.type) {
@@ -86,81 +97,14 @@ function parseDaily(expression) {
   return `${m[2].padStart(2, "0")}:${m[1].padStart(2, "0")}`;
 }
 
-function render() {
-  $("config-path").textContent = snapshot.config_path;
-  $("banner-paused").hidden = !snapshot.paused;
-  $("pause").textContent = snapshot.paused ? "Resume syncing" : "Pause syncing";
-  $("pause").setAttribute("aria-pressed", String(snapshot.paused));
-  if (snapshot.load_error) {
-    showError(
-      `The config file could not be read, so no jobs are loaded and nothing will be saved. ` +
-        `Fix or remove ${snapshot.config_path}, then restart. (${snapshot.load_error})`,
-    );
-  }
-
-  $("banner-admin").textContent = snapshot.admin_notice ?? "";
-  $("banner-admin").hidden = !snapshot.admin_notice;
-  renderPrefs();
-
-  // The selected job follows a rename by keeping its place in the list.
-  const names = snapshot.jobs.map((view) => view.job.name);
-  if (!names.includes(selected)) {
-    selected = names[Math.min(selectedIndex, names.length - 1)] ?? null;
-    showLogOf(selected);
-  }
-  selectedIndex = Math.max(0, names.indexOf(selected));
-  $("jobs").hidden = snapshot.jobs.length === 0;
-  $("jobs").replaceChildren(...snapshot.jobs.map(jobCard));
-  $("no-jobs").hidden = snapshot.jobs.length > 0;
-  $("log").hidden = snapshot.jobs.length === 0;
-
-  $("activity").replaceChildren(
-    ...snapshot.activity.map((entry) =>
-      h(
-        "li",
-        {},
-        h("span", { class: "when" }, entry.at),
-        h("span", { class: "who" }, entry.job),
-        h("span", { class: entry.ok ? "" : "bad" }, entry.text),
-        detailList(entry.details),
-      ),
-    ),
-  );
-  $("no-activity").hidden = snapshot.activity.length > 0;
-}
-
-// One line per subfolder of the job where the run changed something.
-function folderList(folders) {
-  if (!folders || folders.length === 0) return null;
-  return h("ul", { class: "details folders" }, ...folders.map((line) => h("li", {}, line)));
-}
-
-function detailList(details) {
-  if (!details || details.length === 0) return null;
-  return h("ul", { class: "details" }, ...details.map((line) => h("li", {}, line)));
-}
-
-/** Name of the job whose log is shown, and its place in the list. */
-let selected = null;
-let selectedIndex = 0;
-
-function select(name) {
-  if (selected === name) return;
-  selected = name;
-  for (const card of document.querySelectorAll(".job")) {
-    const on = card.dataset.name === name;
-    card.classList.toggle("selected", on);
-    card.setAttribute("aria-current", String(on));
-  }
-  selectedIndex = Math.max(0, snapshot.jobs.findIndex((view) => view.job.name === name));
-  showLogOf(name);
-}
-
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+
+/** "2026-11-11 16:02:10" (local time) -> milliseconds, or NaN. */
+const parseAt = (at) => new Date(String(at).replace(" ", "T")).getTime();
 
 /** "2026-11-11 16:02:10" (local time) -> "5 minutes ago". */
 function ago(at) {
-  const then = new Date(at.replace(" ", "T")).getTime();
+  const then = parseAt(at);
   if (Number.isNaN(then)) return at;
   const secs = Math.max(0, Math.round((Date.now() - then) / 1000));
   if (secs < 60) return "Just now";
@@ -168,6 +112,27 @@ function ago(at) {
   if (secs < 86400) return `${plural(Math.floor(secs / 3600), "hour")} ago`;
   return `${plural(Math.floor(secs / 86400), "day")} ago`;
 }
+
+/** A short "12m", "3h", "2d" for a span of milliseconds. */
+function span(ms) {
+  const mins = Math.max(0, Math.round(ms / 60000));
+  if (mins < 60) return `${mins}m`;
+  if (mins < 60 * 36) return `${Math.round(mins / 60)}h`;
+  return `${Math.round(mins / 1440)}d`;
+}
+
+const pad2 = (n) => String(n).padStart(2, "0");
+const clock = (ms) => { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+function dayName(ms) {
+  const d = new Date(ms), today = new Date();
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+  if (days === 0) return "today";
+  if (days === -1) return "yesterday";
+  if (days === 1) return "tomorrow";
+  return `${DAYS[d.getDay()]} ${d.getDate()}`;
+}
+const when = (ms) => `${dayName(ms)} ${clock(ms)}`;
 
 function size(bytes) {
   const units = ["bytes", "KB", "MB", "GB", "TB"];
@@ -179,6 +144,10 @@ function size(bytes) {
   }
   if (unit === 0) return plural(bytes, "byte");
   return `${n >= 100 ? Math.round(n) : n.toFixed(1)} ${units[unit]}`;
+}
+
+function formatRate(kbps) {
+  return kbps >= 1000 ? `${+(kbps / 1000).toFixed(1)} MB/s` : `${kbps} KB/s`;
 }
 
 /** What the job will do next, as the second half of its status. */
@@ -198,8 +167,18 @@ function nextUp(job) {
   return "";
 }
 
-/** The job's state in words, shown under its name. */
-function statusLine({ job, running, last, retry }) {
+/** How the job stands, as one word for the glyphs and colours. */
+function standing({ job, running, last, retry }) {
+  if (running) return "busy";
+  if (!job.enabled) return "off";
+  if (retry) return "warn";
+  if (last && !last.ok) return "bad";
+  if (last) return "good";
+  return "new";
+}
+
+/** The job's state in words. `full` adds the buttons that go with it. */
+function statusLine({ job, running, last, retry }, full = false) {
   if (running) return h("div", { class: "status busy" }, "Running now…");
   if (!job.enabled) return h("div", { class: "status" }, "Turned off. Runs only when you start it.");
   if (retry) {
@@ -219,7 +198,8 @@ function statusLine({ job, running, last, retry }) {
       "div",
       { class: "status bad" },
       `Needs attention: ${last.text.replace(", or run with force to go ahead", "")}`,
-      blocked &&
+      full &&
+        blocked &&
         h(
           "button",
           {
@@ -241,6 +221,223 @@ function statusLine({ job, running, last, retry }) {
   }
   if (last) return h("div", { class: "status good" }, `Up to date. ${nextUp(job)}`);
   return h("div", { class: "status" }, `Not run yet. ${nextUp(job)}`);
+}
+
+// ---------------------------------------------------------------- drawing
+
+/** Name of the job shown in full, and its place in the list. */
+let selected = null;
+let selectedIndex = 0;
+
+const selectedView = () => snapshot.jobs.find((view) => view.job.name === selected) ?? null;
+
+function render() {
+  $("config-path").textContent = snapshot.config_path;
+  $("banner-paused").hidden = !snapshot.paused;
+  $("pause").textContent = snapshot.paused ? "Resume syncing" : "Pause syncing";
+  $("pause").setAttribute("aria-pressed", String(snapshot.paused));
+  document.body.classList.toggle("paused", snapshot.paused);
+  if (snapshot.load_error) {
+    showError(
+      `The config file could not be read, so no jobs are loaded and nothing will be saved. ` +
+        `Fix or remove ${snapshot.config_path}, then restart. (${snapshot.load_error})`,
+    );
+  }
+
+  $("banner-admin").textContent = snapshot.admin_notice ?? "";
+  $("banner-admin").hidden = !snapshot.admin_notice;
+  renderPrefs();
+
+  // The selected job follows a rename by keeping its place in the list.
+  const names = snapshot.jobs.map((view) => view.job.name);
+  if (!names.includes(selected)) {
+    selected = names[Math.min(selectedIndex, names.length - 1)] ?? null;
+    showLogOf(selected);
+  }
+  selectedIndex = Math.max(0, names.indexOf(selected));
+
+  const none = snapshot.jobs.length === 0;
+  $("view-jobs").classList.toggle("none", none);
+  for (const id of ["log", "inspector", "job-detail"]) $(id).hidden = none;
+  document.querySelector("#view-jobs .overview").hidden = none;
+  document.querySelector("#view-jobs .detail").hidden = none;
+  $("no-jobs").hidden = !none;
+  $("job-count").textContent = plural(snapshot.jobs.length, "job");
+  $("jobs").replaceChildren(...snapshot.jobs.map(jobRow));
+  renderDetail();
+  renderInspector();
+  drawLanes();
+  renderStatusBar();
+  renderActivity();
+}
+
+function glyphFor(view) {
+  switch (standing(view)) {
+    case "busy":
+      return view.progress && view.progress.phase !== "scanning" ? `${view.progress.percent}%` : "●";
+    case "off":
+      return "off";
+    case "warn":
+    case "bad":
+      return "✕";
+    case "good":
+      return "✓";
+  }
+  return "–";
+}
+
+function jobRow(view, index) {
+  const { job } = view;
+  const isSelected = job.name === selected;
+  const state = standing(view);
+  const glyph = h("span", { class: `glyph g-${state}` }, glyphFor(view));
+  glyph.dataset.job = job.name;
+  const row = h(
+    "article",
+    {
+      class: `job${job.enabled ? "" : " off"}${isSelected ? " selected" : ""}`,
+      role: "listitem",
+      tabIndex: 0,
+      "aria-current": String(isSelected),
+      onclick: (event) => {
+        if (!event.target.closest("button, input, label")) select(job.name);
+      },
+      onkeydown: (event) => {
+        if (event.target === row && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          select(job.name);
+        }
+      },
+    },
+    h(
+      "div",
+      { class: "label" },
+      h("span", { class: "ix", "aria-hidden": "true" }, String(index + 1)),
+      h("h3", {}, job.name),
+      statusLine(view),
+      glyph,
+    ),
+    h("div", { class: "lane-cell" }),
+  );
+  row.dataset.name = job.name;
+  return row;
+}
+
+function select(name) {
+  if (selected === name) return;
+  selected = name;
+  for (const row of document.querySelectorAll(".job")) {
+    const on = row.dataset.name === name;
+    row.classList.toggle("selected", on);
+    row.setAttribute("aria-current", String(on));
+  }
+  selectedIndex = Math.max(0, snapshot.jobs.findIndex((view) => view.job.name === name));
+  renderDetail();
+  renderInspector();
+  showLogOf(name);
+}
+
+/** Moves the selection up or down the list, keeping it in view. */
+function step(by) {
+  const n = snapshot.jobs.length;
+  if (!n) return;
+  const next = snapshot.jobs[(selectedIndex + by + n) % n].job.name;
+  select(next);
+  const row = [...document.querySelectorAll(".job")].find((el) => el.dataset.name === next);
+  row?.scrollIntoView({ block: "nearest" });
+}
+
+// The selected job, in full.
+function renderDetail() {
+  const view = selectedView();
+  const box = $("job-detail");
+  if (!view) return box.replaceChildren();
+  const { job, running, last, retry } = view;
+  const twoWay = job.mode === "two-way";
+  const state = standing(view);
+  const words = { busy: "● Running", off: "○ Turned off", warn: "✕ Failing", bad: "✕ Needs attention", good: "✓ Up to date", new: "– Not run yet" };
+
+  let figure;
+  if (running) {
+    const p = view.progress;
+    figure = h("div", { class: "fig busy" }, p && p.phase !== "scanning" ? `${p.percent}%` : "…");
+    figure.dataset.job = job.name;
+    figure.classList.add("hero-pct");
+  } else if (retry) {
+    figure = h("div", { class: "fig warn" }, `${retry.failures}×`, h("small", {}, "failed"));
+  } else if (last && !last.ok && job.enabled) {
+    figure = h("div", { class: "fig bad" }, "!");
+  } else if (!job.enabled) {
+    figure = h("div", { class: "fig off" }, "off");
+  } else if (last) {
+    figure = h("div", { class: "fig" }, span(Date.now() - parseAt(last.at)), h("small", {}, "since the last run"));
+  } else {
+    figure = h("div", { class: "fig off" }, "—");
+  }
+
+  const due = nextDue(job.name);
+  const rest = h(
+    "div",
+    { class: "state-rest" },
+    running ? progressBlock(view) : statusLine(view, true),
+    !running && due && job.enabled && h("small", { class: "due" }, `Next run ${when(due)}${snapshot.paused ? ", once syncing is resumed" : ""}.`),
+  );
+
+  box.replaceChildren(
+    h(
+      "div",
+      { class: "crumb" },
+      h("span", { class: `state-word g-${state}` }, words[state]),
+      h("span", {}, twoWay ? "Two-way sync" : "One-way backup"),
+      h("span", {}, describeTrigger(job.trigger)),
+      h("span", {}, job.copy === "delta" ? "Delta copies" : "Whole-file copies"),
+    ),
+    h(
+      "div",
+      { class: "hero-title" },
+      h("h2", { id: "detail-name" }, job.name),
+      h(
+        "label",
+        { class: "switch", title: "When off, the job does not run on its own" },
+        h("input", {
+          type: "checkbox",
+          checked: job.enabled,
+          onchange: (e) => act("set_enabled", { name: job.name, enabled: e.target.checked }),
+        }),
+        "On",
+      ),
+    ),
+    h(
+      "div",
+      { class: "route" },
+      h("span", { class: "path" }, job.source),
+      h("span", { class: "arrow", title: twoWay ? "both ways" : "one way" }, twoWay ? "◀──▶" : "──▶"),
+      h("span", { class: "path" }, job.destination),
+    ),
+    h("div", { class: "state" }, figure, rest),
+    h(
+      "div",
+      { class: "acts" },
+      keyed("Run now", "R", { disabled: running, onclick: () => act("run_now", { name: job.name, force: false }) }),
+      keyed("Preview", "V", { onclick: () => openPreview(job) }),
+      keyed("Catalogue", "C", { onclick: () => openCatalogue(job) }),
+      keyed("Edit", "E", { onclick: () => openEditor(job) }),
+      h(
+        "button",
+        {
+          class: "danger-quiet end",
+          onclick: () =>
+            confirmThen(
+              `Delete "${job.name}"?`,
+              "The job is removed. Files in both folders, and any old versions, are left alone.",
+              "Delete job",
+              () => act("delete_job", { name: job.name }),
+            ),
+        },
+        "Delete",
+      ),
+    ),
+  );
 }
 
 function fact(title, id, lines) {
@@ -281,8 +478,64 @@ function folderFact(job, folder) {
   return section;
 }
 
-// The bar under a running job's status. It is rough: it follows the size of
-// the files to copy, and stays undecided while the folders are being read.
+/** The job's settings as a checklist: what is on, and what could be. */
+function optionList(job) {
+  const twoWay = job.mode === "two-way";
+  const items = [
+    [job.archive.enabled, job.archive.retention_days ? `Old versions kept ${job.archive.retention_days} days` : "Old versions kept"],
+    [job.propagate_deletes, "Deletions mirrored"],
+    [job.max_delete_percent != null, job.max_delete_percent != null ? `Deletion limit ${job.max_delete_percent}%` : "Deletion limit"],
+    [Boolean(job.verify), "Checksum verify"],
+    [Boolean(job.compare_contents), "Compare contents"],
+  ];
+  if (!twoWay) {
+    items.push([Boolean(job.snapshot?.enabled), job.snapshot?.enabled ? `Destination snapshot, full check every ${job.snapshot.full_scan_hours} hours` : "Destination snapshot"]);
+  }
+  if (snapshot.platform === "windows") items.push([Boolean(job.shadow_copy), "Shadow copy"]);
+  items.push([job.bandwidth_limit_kbps != null, job.bandwidth_limit_kbps != null ? `At most ${formatRate(job.bandwidth_limit_kbps)}` : "Bandwidth limit"]);
+  return h("ul", { class: "flags" }, ...items.map(([on, text]) => h("li", { class: on ? "on" : "" }, text)));
+}
+
+function renderInspector() {
+  const view = selectedView();
+  const box = $("inspector");
+  if (!view) return box.replaceChildren();
+  const { job, last, folder } = view;
+  const rows = [
+    ["Direction", job.mode === "two-way" ? "Two-way sync" : "One-way backup"],
+    ["Runs", describeTrigger(job.trigger)],
+    ["Copies", job.copy === "delta" ? "Delta" : "Whole file"],
+  ];
+  if (job.include?.length) rows.push(["Only", job.include.join(", ")]);
+  if (job.exclude?.length) rows.push(["Leaves out", job.exclude.join(", ")]);
+  if (job.archive.enabled && job.archive.path) rows.push(["Archive", job.archive.path]);
+  box.replaceChildren(
+    h("div", { class: "ph" }, h("span", { class: "cap" }, "Job"), h("span", { class: "muted small-note" }, "E to edit")),
+    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Only" || k === "Leaves out" || k === "Archive" ? "mono" : "" }, v)])),
+    h("div", { class: "sect" }, h("div", { class: "ph" }, h("span", { class: "cap" }, "Options")), optionList(job)),
+    h("div", { class: "sect" }, h("div", { class: "ph" }, h("span", { class: "cap" }, "Figures")), h("div", { class: "facts" }, lastRunFact(last), folderFact(job, folder))),
+  );
+}
+
+function renderStatusBar() {
+  const mode = $("status-mode");
+  mode.textContent = snapshot.paused ? "Paused" : "Syncing";
+  mode.classList.toggle("paused", snapshot.paused);
+  const running = snapshot.jobs.filter((v) => v.running).length;
+  const max = snapshot.settings?.max_parallel_jobs;
+  $("status-running").textContent = running ? `${running} running${max ? ` · up to ${max} at once` : ""}` : "";
+  const failing = snapshot.jobs.filter((v) => ["warn", "bad"].includes(standing(v))).length;
+  $("status-failing").textContent = failing ? `${failing} need${failing === 1 ? "s" : ""} attention` : "";
+  let soonest = null;
+  for (const view of snapshot.jobs) {
+    const due = nextDue(view.job.name);
+    if (due && (!soonest || due < soonest.due)) soonest = { due, name: view.job.name };
+  }
+  $("status-next").textContent = soonest && !snapshot.paused ? `next: ${soonest.name} ${when(soonest.due)}` : "";
+}
+
+// The bar of a running job. It is rough: it follows the size of the files
+// to copy, and stays undecided while the folders are being read.
 function progressBlock(view) {
   const block = h(
     "div",
@@ -298,10 +551,6 @@ function progressBlock(view) {
   block.dataset.job = view.job.name;
   paintProgress(block, view.progress);
   return block;
-}
-
-function formatRate(kbps) {
-  return kbps >= 1000 ? `${+(kbps / 1000).toFixed(1)} MB/s` : `${kbps} KB/s`;
 }
 
 function paintProgress(block, progress) {
@@ -323,8 +572,8 @@ function paintProgress(block, progress) {
   file.title = progress.current ?? "";
 }
 
-// A run moved along: update that job's bar where it stands, so the list is
-// not redrawn several times a second under someone using it.
+// A run moved along: update that job's bar and figures where they stand,
+// so nothing is redrawn several times a second under someone using it.
 function onProgress({ job, progress }) {
   const view = snapshot.jobs.find((v) => v.job.name === job);
   if (!view) return;
@@ -332,106 +581,250 @@ function onProgress({ job, progress }) {
   const block = [...document.querySelectorAll(".progress")].find((el) => el.dataset.job === job);
   if (block) paintProgress(block, progress);
   else if (!view.running) refresh();
+  const label = progress.phase === "scanning" ? null : `${progress.percent}%`;
+  for (const el of document.querySelectorAll(".glyph, .hero-pct")) {
+    if (el.dataset.job === job) el.textContent = label ?? (el.classList.contains("glyph") ? "●" : "…");
+  }
 }
 
-function jobCard(view) {
-  const { job, running, last, folder } = view;
-  const twoWay = job.mode === "two-way";
-  const chips = [
-    twoWay ? "Two-way sync" : "One-way backup",
-    describeTrigger(job.trigger),
-    job.copy === "delta" ? "Delta copies" : "Whole-file copies",
-  ];
-  if (job.archive.enabled) {
-    chips.push(
-      job.archive.retention_days
-        ? `Old versions kept ${job.archive.retention_days} days`
-        : "Old versions kept",
-    );
-  }
-  if (job.verify) chips.push("Checksum verified");
-  if (job.snapshot?.enabled && !twoWay) chips.push("Destination snapshot");
-  if (job.shadow_copy && snapshot.platform === "windows") chips.push("Shadow copy");
-  if (!job.propagate_deletes) chips.push("Deletions not mirrored");
-  if (job.compare_contents) chips.push("Compare contents");
-  if (job.include?.length) chips.push(`Only ${job.include.join(", ")}`);
-  if (job.max_delete_percent != null) chips.push(`Deletion limit ${job.max_delete_percent}%`);
-  if (job.bandwidth_limit_kbps != null) chips.push(`At most ${formatRate(job.bandwidth_limit_kbps)}`);
+// --------------------------------------------------------------- timeline
 
-  const isSelected = job.name === selected;
-  const card = h(
-    "article",
-    {
-      class: `job${job.enabled ? "" : " off"}${isSelected ? " selected" : ""}`,
-      tabIndex: 0,
-      "aria-current": String(isSelected),
-      title: "Select to show this job's log below",
-      onclick: () => select(job.name),
-      onkeydown: (event) => {
-        if (event.target === card && (event.key === "Enter" || event.key === " ")) {
-          event.preventDefault();
-          select(job.name);
-        }
-      },
-    },
-    h(
-      "div",
-      { class: "job-main" },
-      h("h3", {}, job.name),
-      statusLine(view),
-      running && progressBlock(view),
+// How much time the lanes show: the last 18 hours and the next 6, or the
+// last 6 days and the next one.
+const RANGES = {
+  day: { back: 18, ahead: 6, title: "Last 18 hours, next 6", step: 2 * 3600000 },
+  week: { back: 6 * 24, ahead: 24, title: "This week", step: 86400000 },
+};
+let range = "day";
+let timeline = null;
+let timelineBusy = false;
+let timelineAgain = false;
+
+async function loadTimeline() {
+  if (timelineBusy) {
+    timelineAgain = true;
+    return;
+  }
+  timelineBusy = true;
+  try {
+    const r = RANGES[range];
+    timeline = await invoke("timeline", { backHours: r.back, aheadHours: r.ahead });
+  } catch {
+    timeline = null; // the lanes stay empty; everything else still works
+  } finally {
+    timelineBusy = false;
+  }
+  drawLanes();
+  renderStatusBar();
+  if (!$("job-detail").contains(document.activeElement)) renderDetail();
+  if (timelineAgain) {
+    timelineAgain = false;
+    loadTimeline();
+  }
+}
+
+/** The window of time the lanes show, in milliseconds. */
+function windowNow() {
+  const r = RANGES[range];
+  const now = Date.now();
+  if (range === "week") {
+    const end = new Date(now + r.ahead * 3600000);
+    end.setHours(24, 0, 0, 0);
+    const start = new Date(now - r.back * 3600000);
+    start.setHours(0, 0, 0, 0);
+    return { a: start.getTime(), b: end.getTime(), now };
+  }
+  return { a: now - r.back * 3600000, b: now + r.ahead * 3600000, now };
+}
+
+/** Times for the grid lines and labels of a window. */
+function gridTimes(w) {
+  const out = [];
+  if (range === "week") {
+    const d = new Date(w.a);
+    while (d.getTime() <= w.b) {
+      out.push([d.getTime(), `${DAYS[d.getDay()]} ${d.getDate()}`]);
+      d.setDate(d.getDate() + 1);
+    }
+  } else {
+    const step = RANGES.day.step;
+    const d = new Date(w.a);
+    d.setMinutes(0, 0, 0);
+    d.setHours(d.getHours() + (d.getHours() % 2 ? 1 : 2));
+    for (let t = d.getTime(); t <= w.b; t += step) out.push([t, clock(t)]);
+  }
+  return out;
+}
+
+const pct = (t, w) => ((t - w.a) / (w.b - w.a)) * 100;
+
+function drawAxis(el, w, times) {
+  el.replaceChildren(
+    ...times
+      .filter(([t]) => Math.abs(pct(t, w) - pct(w.now, w)) > 4)
+      .map(([t, text]) => h("span", { style: `left:${pct(t, w)}%` }, text)),
+    h("span", { class: "now-label", style: `left:${pct(w.now, w)}%` }, "now"),
+  );
+}
+
+/** A mark on a lane, with what it was for the tooltip. */
+function mark(kind, from, to, w, title, text) {
+  const left = Math.max(0, pct(from, w));
+  const right = Math.min(100, pct(Math.max(to, from), w));
+  const el = h("i", { class: `b ${kind}`, style: `left:${left}%;width:${Math.max(0, right - left)}%` });
+  el.dataset.tipTitle = title;
+  el.dataset.tipText = text ?? "";
+  return el;
+}
+
+function markKind(m) {
+  if (!m.ok) return m.changes > 0 ? "warn" : "fail";
+  return m.changes > 0 ? "done" : "quiet";
+}
+
+/** One lane: runs made, the run under way, runs due. */
+function laneFor({ marks = [], upcoming = [], running = null, retryAt = null, watching = false }, w, times, big = false) {
+  const lane = h("div", { class: `lane${big ? " big" : ""}` });
+  for (const [t] of times) lane.append(h("i", { class: "tick", style: `left:${pct(t, w)}%` }));
+  if (watching) lane.append(h("i", { class: "watch", style: `left:${pct(w.now, w)}%;right:0` }));
+  for (const m of marks) {
+    const end = parseAt(m.at);
+    if (Number.isNaN(end) || end < w.a) continue;
+    const start = m.started ? parseAt(m.started) : end;
+    const kind = markKind(m);
+    const title = { done: "Changed files", quiet: "Nothing to do", warn: "Finished with errors", fail: "Failed" }[kind];
+    const took = m.started ? `, took ${span(end - start).replace("0m", "under a minute")}` : "";
+    lane.append(mark(kind, start, end, w, `${title} · ${when(end)}`, `${m.text}${took}`));
+  }
+  const due = upcoming.map(parseAt).filter((t) => t > w.now && t <= w.b);
+  if (due.length > 48) {
+    lane.append(mark("band", due[0], due[due.length - 1], w, `Due ${due.length} times`, `From ${when(due[0])} to ${when(due[due.length - 1])}`));
+  } else {
+    for (const t of due) lane.append(mark("next", t, t, w, `Due · ${when(t)}`, snapshot.paused ? "Paused: it will not run on its own" : ""));
+  }
+  if (retryAt) lane.append(mark("next", retryAt, retryAt, w, `Tries again · ${clock(retryAt)}`, "After a failed run, the wait grows each time"));
+  if (running) lane.append(mark("run", running, w.now, w, `Running · since ${clock(running)}`, ""));
+  lane.append(h("i", { class: "now", style: `left:${pct(w.now, w)}%` }));
+  return lane;
+}
+
+/** What the timeline knows about one job, ready to draw. */
+function laneData(view) {
+  const lane = timeline?.lanes?.find((l) => l.name === view.job.name) ?? {};
+  let retryAt = null;
+  if (view.retry?.at) {
+    const [hh, mm, ss] = view.retry.at.split(":").map(Number);
+    const d = new Date();
+    d.setHours(hh, mm, ss || 0, 0);
+    if (d.getTime() < Date.now() - 60000) d.setDate(d.getDate() + 1);
+    retryAt = d.getTime();
+  }
+  return {
+    marks: lane.marks ?? [],
+    upcoming: lane.upcoming ?? [],
+    running: view.running ? (parseAt(view.started) || Date.now()) : null,
+    retryAt,
+    watching: view.job.enabled && view.job.trigger.type === "realtime" && !snapshot.paused,
+  };
+}
+
+/** The soonest run the job is due to make, in milliseconds, if known. */
+function nextDue(name) {
+  const lane = timeline?.lanes?.find((l) => l.name === name);
+  const now = Date.now();
+  return (lane?.upcoming ?? []).map(parseAt).find((t) => t > now) ?? null;
+}
+
+function drawLanes() {
+  const w = windowNow();
+  const times = gridTimes(w);
+  $("ov-title").textContent = RANGES[range].title;
+  for (const button of document.querySelectorAll("[data-range]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.range === range));
+  }
+  drawAxis($("axis"), w, times);
+  for (const row of document.querySelectorAll(".job")) {
+    const view = snapshot.jobs.find((v) => v.job.name === row.dataset.name);
+    if (!view) continue;
+    const cell = row.querySelector(".lane-cell");
+    cell.replaceChildren(laneFor(laneData(view), w, times));
+  }
+}
+
+for (const button of document.querySelectorAll("[data-range]")) {
+  button.addEventListener("click", () => {
+    range = button.dataset.range;
+    drawLanes();
+    renderActivity();
+    loadTimeline();
+  });
+}
+
+// The tooltip that names a mark on a lane.
+const tip = $("tip");
+document.addEventListener("mousemove", (event) => {
+  const target = event.target.closest?.("[data-tip-title]");
+  if (!target) {
+    tip.hidden = true;
+    return;
+  }
+  tip.replaceChildren(h("b", {}, target.dataset.tipTitle), target.dataset.tipText);
+  tip.hidden = false;
+  const x = Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 8);
+  const y = event.clientY + 18 + tip.offsetHeight > innerHeight ? event.clientY - tip.offsetHeight - 10 : event.clientY + 18;
+  tip.style.left = `${x}px`;
+  tip.style.top = `${y}px`;
+});
+
+// --------------------------------------------------------------- activity
+
+// One line per subfolder of the job where the run changed something.
+function folderList(folders) {
+  if (!folders || folders.length === 0) return null;
+  return h("ul", { class: "details folders" }, ...folders.map((line) => h("li", {}, line)));
+}
+
+function detailList(details) {
+  if (!details || details.length === 0) return null;
+  return h("ul", { class: "details" }, ...details.map((line) => h("li", {}, line)));
+}
+
+function renderActivity() {
+  $("activity").replaceChildren(
+    ...snapshot.activity.map((entry) =>
       h(
-        "div",
-        { class: "paths" },
-        h("span", { class: "path" }, job.source),
-        h("span", { class: "arrow", title: twoWay ? "both ways" : "one way" }, twoWay ? "⇄" : "→"),
-        h("span", { class: "path" }, job.destination),
+        "li",
+        { class: entry.ok ? "" : "failed" },
+        h("span", { class: "when" }, entry.at),
+        h("span", { class: "who" }, entry.job),
+        h("span", { class: entry.ok ? "" : "bad" }, entry.text),
+        detailList(entry.details),
       ),
-      h("div", { class: "chips" }, ...chips.map((text) => h("span", { class: "chip" }, text))),
-    ),
-    h(
-      "div",
-      { class: "job-side" },
-      h(
-        "div",
-        { class: "job-actions" },
-        h(
-          "label",
-          { class: "switch", title: "When off, the job does not run on its own" },
-          h("input", {
-            type: "checkbox",
-            checked: job.enabled,
-            onchange: (e) => act("set_enabled", { name: job.name, enabled: e.target.checked }),
-          }),
-          "On",
-        ),
-        h(
-          "button",
-          { disabled: running, onclick: () => act("run_now", { name: job.name, force: false }) },
-          "Run now",
-        ),
-        h("button", { onclick: () => openPreview(job) }, "Preview"),
-        h("button", { onclick: () => openCatalogue(job) }, "Catalogue"),
-        h("button", { onclick: () => openEditor(job) }, "Edit"),
-        h(
-          "button",
-          {
-            onclick: () =>
-              confirmThen(
-                `Delete "${job.name}"?`,
-                "The job is removed. Files in both folders, and any old versions, are left alone.",
-                "Delete job",
-                () => act("delete_job", { name: job.name }),
-              ),
-          },
-          "Delete",
-        ),
-      ),
-      h("div", { class: "facts" }, lastRunFact(last), folderFact(job, folder)),
     ),
   );
-  card.dataset.name = job.name;
-  return card;
+  $("no-activity").hidden = snapshot.activity.length > 0;
+  // The same runs over time, as bars as tall as the changes they made.
+  const w = windowNow();
+  const lane = h("div", { class: "lane" });
+  const shown = snapshot.activity.filter((e) => parseAt(e.at) >= w.a);
+  const most = Math.max(1, ...shown.map((e) => e.changes ?? 0));
+  for (const [t] of gridTimes(w)) lane.append(h("i", { class: "tick", style: `left:${pct(t, w)}%` }));
+  for (const e of shown) {
+    const kind = markKind({ ok: e.ok, changes: e.changes ?? 0 });
+    const tall = e.ok ? Math.max(10, Math.sqrt((e.changes ?? 0) / most) * 92) : 30;
+    const bar = h("i", { class: `tk ${kind}`, style: `left:${pct(parseAt(e.at), w)}%;height:${tall}%` });
+    bar.dataset.tipTitle = `${e.job} · ${when(parseAt(e.at))}`;
+    bar.dataset.tipText = e.text;
+    lane.append(bar);
+  }
+  lane.append(h("i", { class: "now", style: `left:${pct(w.now, w)}%` }));
+  const axis = h("div", { class: "axis" });
+  drawAxis(axis, w, gridTimes(w));
+  $("act-lane").replaceChildren(lane, axis);
+  const failed = shown.filter((e) => !e.ok).length;
+  $("act-sum").textContent = shown.length
+    ? `${plural(shown.length, "run")} in this range, ${plural(shown.reduce((n, e) => n + (e.changes ?? 0), 0), "change")}, ${failed} with errors`
+    : "None in this range.";
 }
 
 // ------------------------------------------------------------ preferences
@@ -476,6 +869,7 @@ function renderPrefs() {
   $("p-admin").checked = settings.run_as_admin;
   // Windows-only preferences are left out elsewhere. Their values are kept,
   // so a config brought over from Windows is saved back unchanged.
+  $("p-windows-head").hidden = !windows;
   $("p-wake-section").hidden = !windows;
   $("p-admin-section").hidden = !windows;
   $("p-admin-state").textContent = snapshot.elevated
@@ -543,10 +937,19 @@ function confirmThen(title, text, okLabel, action) {
   $("confirm").showModal();
 }
 
+/** Which kind of change a line of the preview is: c(reate), u(pdate), d(elete), or a skip. */
+function changeKind(line) {
+  if (line.startsWith("create folder")) return "c";
+  if (line.startsWith("copy")) return "u";
+  if (line.startsWith("delete")) return "d";
+  return "s";
+}
+
 async function openPreview(job) {
-  $("preview-title").textContent = `Preview of "${job.name}"`;
+  $("preview-title").textContent = job.name;
   $("preview-note").textContent = "Working out what a run would do…";
   $("preview-list").replaceChildren();
+  $("preview-sum").hidden = true;
   $("preview-run").hidden = true;
   $("preview").showModal();
   try {
@@ -554,8 +957,16 @@ async function openPreview(job) {
     $("preview-note").textContent =
       lines.length === 0
         ? "Nothing to do. Both folders are already in step."
-        : `A run now would make ${lines.length} change${lines.length === 1 ? "" : "s"}:`;
-    $("preview-list").replaceChildren(...lines.map((line) => h("li", {}, line)));
+        : `A run now would make ${lines.length} change${lines.length === 1 ? "" : "s"}. Nothing is changed until you run it.`;
+    const count = (k) => lines.filter((line) => changeKind(line) === k).length;
+    $("preview-sum").replaceChildren(
+      h("div", { class: "u" }, h("b", {}, String(count("u"))), h("span", {}, "files to copy")),
+      h("div", { class: "c" }, h("b", {}, String(count("c"))), h("span", {}, "folders to create")),
+      h("div", { class: "d" }, h("b", {}, String(count("d"))), h("span", {}, "to delete")),
+      h("div", {}, h("b", {}, String(count("s"))), h("span", {}, "left alone")),
+    );
+    $("preview-sum").hidden = lines.length === 0;
+    $("preview-list").replaceChildren(...lines.map((line) => h("li", { class: `op-${changeKind(line)}` }, line)));
     $("preview-run").hidden = lines.length === 0;
     $("preview-run").onclick = () => {
       $("preview").close();
@@ -573,7 +984,7 @@ let catalogueJob = null;
 
 async function openCatalogue(job) {
   catalogueJob = job.name;
-  $("cat-title").textContent = `Catalogue of "${job.name}"`;
+  $("cat-title").textContent = job.name;
   $("cat-search").value = "";
   $("cat-results").replaceChildren();
   $("cat-found").hidden = true;
@@ -813,7 +1224,7 @@ $("export-jobs").addEventListener("click", async () => {
   }
 });
 
-$("import-jobs").addEventListener("click", async () => {
+async function importJobs() {
   try {
     const path = await invoke("plugin:dialog|open", {
       options: { title: "Import jobs", directory: false, multiple: false, filters: jobsFile },
@@ -845,7 +1256,9 @@ $("import-jobs").addEventListener("click", async () => {
   } catch (error) {
     showError(`Could not import: ${error}`);
   }
-});
+}
+$("import-jobs").addEventListener("click", importJobs);
+$("import-jobs-empty").addEventListener("click", importJobs);
 
 // ----------------------------------------------------------------- editor
 
@@ -873,6 +1286,7 @@ function syncEditorSections() {
   $("snapshot-options").hidden = twoWay || !$("f-snapshot").checked;
   $("shadow-field").hidden = snapshot.platform !== "windows";
   $("f-rescan").disabled = !$("f-rescan-on").checked;
+  schedulePreview();
 }
 $("f-trigger").addEventListener("change", syncEditorSections);
 $("f-archive").addEventListener("change", syncEditorSections);
@@ -886,7 +1300,8 @@ $("f-rescan-on").addEventListener("change", syncEditorSections);
 
 function openEditor(job) {
   editing = job;
-  $("editor-title").textContent = job ? `Edit "${job.name}"` : "New job";
+  $("editor-kind").textContent = job ? "Edit job" : "New job";
+  $("editor-title").textContent = job ? job.name : "New job";
   $("editor-error").hidden = true;
   $("editor-form").reset();
 
@@ -1058,6 +1473,92 @@ for (const button of document.querySelectorAll(".browse")) {
   });
 }
 
+// When the job would run, drawn under "When it runs" as the form changes.
+let scheduleTimer = null;
+let scheduleAsked = 0;
+
+/** The trigger the form describes, or null while it is not complete. */
+function formTrigger() {
+  const whole = (id) => {
+    const n = Number($(id).value);
+    return Number.isInteger(n) && n >= 1 ? n : null;
+  };
+  switch ($("f-trigger").value) {
+    case "realtime": {
+      const trigger = { type: "realtime", debounce_ms: 2000 };
+      if ($("f-rescan-on").checked) {
+        const mins = whole("f-rescan");
+        if (!mins) return null;
+        trigger.rescan_secs = mins * 60;
+      }
+      return trigger;
+    }
+    case "interval": {
+      const n = whole("f-every");
+      return n ? { type: "interval", every_secs: n * Number($("f-every-unit").value) } : null;
+    }
+    case "daily": {
+      const [hour, minute] = ($("f-daily").value || "").split(":").map(Number);
+      return Number.isInteger(hour) && Number.isInteger(minute) ? { type: "cron", expression: `0 ${minute} ${hour} * * *` } : null;
+    }
+    case "cron":
+      return $("f-cron").value.trim() ? { type: "cron", expression: $("f-cron").value.trim() } : null;
+  }
+  return { type: "manual" };
+}
+
+function schedulePreview() {
+  clearTimeout(scheduleTimer);
+  scheduleTimer = setTimeout(drawSchedule, 200);
+}
+
+async function drawSchedule() {
+  const box = $("schedule");
+  const trigger = formTrigger();
+  if (!trigger) return box.replaceChildren();
+  if (trigger.type === "manual") return box.replaceChildren(h("div", { class: "say" }, h("b", {}, "Runs only when you start it.")));
+  const asked = ++scheduleAsked;
+  let times = [];
+  try {
+    times = trigger.type === "realtime" && !trigger.rescan_secs ? [] : await invoke("forecast", { trigger, hours: 24 });
+  } catch (error) {
+    if (asked === scheduleAsked) box.replaceChildren(h("div", { class: "say bad" }, String(error)));
+    return;
+  }
+  if (asked !== scheduleAsked || !Array.isArray(times)) return;
+  const now = Date.now();
+  const w = { a: now - 3600000, b: now + 24 * 3600000, now };
+  const grid = [];
+  const d = new Date(now);
+  d.setMinutes(0, 0, 0);
+  for (let t = d.getTime() + 3 * 3600000; t <= w.b; t += 3 * 3600000) grid.push([t, clock(t)]);
+  const due = times.map(parseAt);
+  const lead =
+    trigger.type === "realtime"
+      ? trigger.rescan_secs
+        ? `Runs as soon as files change, and checks everything every ${duration(trigger.rescan_secs)}.`
+        : "Runs as soon as files change."
+      : due.length
+        ? `Runs ${plural(due.length, "time")} in the next 24 hours.`
+        : "Does not come round in the next 24 hours.";
+  const axis = h("div", { class: "axis" });
+  drawAxis(axis, w, grid);
+  box.replaceChildren(
+    h(
+      "div",
+      { class: "say" },
+      h("b", {}, lead),
+      due.length > 0 && h("span", { class: "next" }, `next ${due.slice(0, 4).map((t, i) => (i ? clock(t) : when(t))).join(" · ")}${due.length > 4 ? " …" : ""}`),
+    ),
+    laneFor({ upcoming: times, watching: trigger.type === "realtime" }, w, grid, true),
+    axis,
+  );
+}
+
+for (const id of ["f-rescan", "f-every", "f-every-unit", "f-daily", "f-cron"]) {
+  $(id).addEventListener("input", schedulePreview);
+}
+
 // ------------------------------------------------------------------ wiring
 
 function showTab(name) {
@@ -1076,6 +1577,31 @@ $("banner-error").addEventListener("click", () => {
   if (!snapshot.load_error) $("banner-error").hidden = true;
 });
 
+// Keys for the things done most. Never while typing, or with a dialog open.
+document.addEventListener("keydown", (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (event.target.closest?.("input, select, textarea, [contenteditable]")) return;
+  const view = selectedView();
+  const onJobs = !$("view-jobs").hidden;
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  const run = {
+    n: () => openEditor(null),
+    p: () => act("set_paused", { paused: !snapshot.paused }),
+    j: onJobs && (() => step(1)),
+    ArrowDown: onJobs && event.target.closest?.(".jobs, body") && (() => step(1)),
+    k: onJobs && (() => step(-1)),
+    ArrowUp: onJobs && event.target.closest?.(".jobs, body") && (() => step(-1)),
+    e: onJobs && view && (() => openEditor(view.job)),
+    v: onJobs && view && (() => openPreview(view.job)),
+    c: onJobs && view && (() => openCatalogue(view.job)),
+    r: onJobs && view && !view.running && (() => act("run_now", { name: view.job.name, force: false })),
+  }[key];
+  if (!run) return;
+  event.preventDefault();
+  run();
+});
+
 listen("changed", () => {
   refresh();
   loadLog(); // keeps the log panel up to date
@@ -1083,8 +1609,10 @@ listen("changed", () => {
 listen("progress", (event) => onProgress(event.payload));
 listen("catalogue-progress", (event) => onCatalogueProgress(event.payload));
 refresh();
-// "5 minutes ago" goes stale on its own, so redraw the list now and then,
-// but not under someone who is using it.
+// "5 minutes ago" and the lanes go stale on their own, so redraw now and
+// then, but not under someone who is using the page.
 setInterval(() => {
-  if (!document.querySelector("dialog[open]") && !$("jobs").contains(document.activeElement)) render();
-}, 30000);
+  if (document.querySelector("dialog[open]") || document.activeElement?.closest?.(".jobs, #job-detail")) return;
+  render();
+  loadTimeline();
+}, 60000);

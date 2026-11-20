@@ -1,17 +1,30 @@
-# Figtree
+# Fonts
 
-The app's typeface is Figtree by Erik Kennedy, under the SIL Open Font
-License 1.1 in `OFL.txt`. The licence allows the font to be bundled with the
-app and kept in a public repository.
+The app is set in two typefaces, both under the SIL Open Font License 1.1,
+which allows them to be bundled with the app and kept in a public repository.
 
-The two files are the variable web fonts from the Figtree repository, taken
-unmodified and only renamed:
+- **IBM Plex Sans** for names, labels and sentences. Licence in
+  `OFL-IBMPlexSans.txt`.
+- **JetBrains Mono** for paths, times, figures and patterns, so columns of
+  them line up. Licence in `OFL-JetBrainsMono.txt`.
+
+The files are taken unmodified from the upstream releases:
 
 | File here | Upstream file |
 | --- | --- |
-| `Figtree-Variable.woff2` | `fonts/webfonts/Figtree[wght].woff2` |
-| `Figtree-VariableItalic.woff2` | `fonts/webfonts/Figtree-Italic[wght].woff2` |
+| `IBMPlexSans-Regular.woff2` | `fonts/complete/woff2/IBMPlexSans-Regular.woff2` |
+| `IBMPlexSans-Medium.woff2` | `fonts/complete/woff2/IBMPlexSans-Medium.woff2` |
+| `IBMPlexSans-SemiBold.woff2` | `fonts/complete/woff2/IBMPlexSans-SemiBold.woff2` |
+| `IBMPlexSans-Bold.woff2` | `fonts/complete/woff2/IBMPlexSans-Bold.woff2` |
+| `JetBrainsMono-Regular.woff2` | `fonts/webfonts/JetBrainsMono-Regular.woff2` |
+| `JetBrainsMono-Medium.woff2` | `fonts/webfonts/JetBrainsMono-Medium.woff2` |
+| `JetBrainsMono-Bold.woff2` | `fonts/webfonts/JetBrainsMono-Bold.woff2` |
 
-Source: <https://github.com/erikdkennedy/figtree>, commit
-`032dfa7fe219ef3a02890d6d3add84eacc9aebfe` (font version 2.66). Each file
-covers weights 300 to 900.
+Sources:
+
+- IBM Plex Sans: the `@ibm/plex-sans` package, version 2.0.0, from
+  <https://github.com/IBM/plex>. The "complete" files cover Latin, Cyrillic,
+  Greek and the other scripts Plex Sans has, so file names in those scripts
+  are drawn in the same face.
+- JetBrains Mono: release 2.304 from
+  <https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304>.

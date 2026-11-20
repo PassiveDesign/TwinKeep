@@ -30,7 +30,7 @@ are the `[settings]` table of the config file.
 | Preference | What it does |
 | --- | --- |
 | Appearance | Light, dark, or match the system |
-| Colourway | Classic, Forest, Ocean, Ember, Violet or Mono. Each has a light and a dark form |
+| Colourway | The accent colour: Classic (blue), Forest, Ocean, Ember, Violet or Mono. Each has a light and a dark form |
 | Open PassiveSync at start-up | Starts the app hidden in the tray when you sign in |
 | Jobs running at the same time | When more jobs than this are due, the rest wait. Default 2 |
 | Run jobs at low priority | Syncing gives way to other programs for the processor and the disk |
@@ -43,7 +43,27 @@ are the `[settings]` table of the config file.
 switch off, and delete jobs. Real-time and scheduled jobs run in the
 background for as long as the app is open.
 
-Each job in the list shows:
+The jobs page is a table with one row per job. Beside each job is its
+**timeline**: a lane of the last 18 hours and the next 6 (or, at 7d, the
+last six days and the next one). It shows:
+
+- each run as a mark: grey when it changed files, faint when there was
+  nothing to do, orange when some files failed, red when it failed outright.
+  Point at a mark to see what the run did. Runs that changed nothing are
+  shown from while the app has been open; earlier ones come from the job's
+  log.
+- the run under way, from when it started;
+- the runs it is due to make on its own, dashed: the times of a schedule, or
+  of a timer counted from the last run. A real-time job shows a dotted line
+  from now on, as it runs whenever files change.
+
+Click a job, or move with J and K, to show it in full underneath: its
+status, progress, buttons, log and settings. Keys: **N** new job, **E** edit,
+**R** run now, **V** preview, **C** catalogue, **P** pause or resume syncing.
+The bar along the bottom says how many jobs are running, how many need
+attention, and which runs next.
+
+The job picked shows:
 
 - **Its status in words** under the name: up to date and what it is waiting
   for, running, turned off, paused, or what went wrong. A real-time job that
@@ -63,7 +83,10 @@ Each job in the list shows:
 
 Around the list:
 
-- **The log panel** at the bottom shows the past runs of the selected job,
+- **The job editor** opens down the right-hand side. As you choose when the
+  job runs, it draws when that would be over the next 24 hours, and a cron
+  expression the app cannot read is pointed out before you save.
+- **The log panel** under the job shows the past runs of the selected job,
   with a line for each subfolder the run changed (such as
   `Photos: 3 created, 1 updated`), every file that failed, and can be filtered to errors only. Click a
   job to select it. Logs are kept on disk, so they survive a restart.
@@ -93,8 +116,9 @@ On Windows, download it as described under [Windows](#windows) and
 double-click `passivesync-desktop.exe`. It needs the WebView2 runtime, which
 is part of Windows 11 and of up-to-date Windows 10.
 
-The app is set in Figtree, which is bundled in `crates/app/ui/fonts` under
-the SIL Open Font License.
+The app is set in IBM Plex Sans, with JetBrains Mono for paths, times and
+figures. Both are bundled in `crates/app/ui/fonts` under the SIL Open Font
+License.
 
 To build it yourself: `cargo build --release -p passivesync-app`. On Linux
 that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
