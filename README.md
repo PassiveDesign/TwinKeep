@@ -297,9 +297,17 @@ job syncs count). The desktop app and `passivesync job add` will not save a
 two-way job whose folders both have files in them, and the first run checks
 again in case files arrived in the meantime. Once the job has synced, files
 can be added on either side as usual. The record belongs to the job's folders:
-pointing the job at a different folder, or switching a one-way job to two-way,
-counts as a new start. A run by hand with force goes ahead anyway, merging the
-two folders with every difference treated as a conflict.
+pointing the job at a different folder counts as a new start. A run by hand
+with force goes ahead anyway, merging the two folders with every difference
+treated as a conflict.
+
+**Switching a one-way job to two-way.** A one-way job that has already run
+with the same folders can be switched to two-way whatever is in them, since
+the destination is a known copy of the source. The first two-way run is a
+changeover: like a one-way run, the source wins wherever the two differ, but
+the destination's copy is kept as for a conflict, and nothing is deleted (a
+file on one side only goes to the other, since without a record it cannot be
+told from a deleted one). After that the job carries changes both ways.
 
 **Files already in place.** On a job's first run (and the first run after its
 source or destination changes), files with the same size on both sides but

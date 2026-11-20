@@ -178,10 +178,17 @@ pub fn run_job_with(
         State::default()
     };
 
-    // A new two-way job has no record to tell which side changed a file,
-    // so every file that differs would be a conflict. It starts with one
-    // side empty instead.
-    if two_way && !options.force && state.is_new() {
+    // Whether the job has finished a run with these folders before, in
+    // either direction.
+    let first_run = compare::is_first_run(state_dir, job);
+
+    // A two-way job with no record cannot tell which side changed a file.
+    // If it has synced these folders one way before, the destination is a
+    // known copy of the source and the run is a changeover. Otherwise every
+    // file that differs would be a conflict, so it starts with one side
+    // empty instead.
+    let changeover = two_way && state.is_new() && !first_run;
+    if two_way && !options.force && state.is_new() && first_run {
         let has_files = |tree: &crate::scan::Tree| tree.values().any(|e| !e.is_dir);
         if has_files(&source) && has_files(&destination) {
             bail!("{BOTH_HAVE_FILES}. Empty one of them, or run with force to go ahead");
@@ -210,15 +217,17 @@ pub fn run_job_with(
     }
 
     // Files already in place with only a different time are not copied
-    // again: always on a job's first run, and on every run when asked.
-    let first_run = compare::is_first_run(state_dir, job);
-    let matched_by_content = if first_run || job.compare_contents {
+    // again: always on a job's first run and a changeover to two-way, and
+    // on every run when asked.
+    let matched_by_content = if first_run || changeover || job.compare_contents {
         compare::reconcile(job, &source, &mut destination, options.dry_run, on_progress)
     } else {
         0
     };
 
-    let plan = if two_way {
+    let plan = if changeover {
+        plan::changeover(&source, &destination)
+    } else if two_way {
         plan::two_way(&source, &destination, &state, job.propagate_deletes)
     } else {
         plan::one_way(&source, &destination, job.propagate_deletes)
@@ -307,10 +316,11 @@ const BOTH_HAVE_FILES: &str = "both folders already have files in them, and a ne
      has to start with one of them empty so it cannot mistake every difference for a conflict";
 
 /// Checks a two-way job can be set up as it is: unless it has synced these
-/// folders before, at least one of them must be empty. A folder that cannot
-/// be reached yet is let through, and the job's first run checks again.
+/// folders before (either way), at least one of them must be empty. A
+/// folder that cannot be reached yet is let through, and the job's first
+/// run checks again.
 pub fn check_two_way_setup(job: &Job, state_dir: &Path) -> Result<()> {
-    if job.mode != SyncMode::TwoWay {
+    if job.mode != SyncMode::TwoWay || !compare::is_first_run(state_dir, job) {
         return Ok(());
     }
     if !State::load_for(&State::file(state_dir, &job.name), job)?.is_new() {

@@ -525,6 +525,58 @@ fn a_two_way_record_from_before_folders_were_kept_is_still_trusted() {
 }
 
 #[test]
+fn a_one_way_job_switched_to_two_way_changes_over() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    write(f.src("same.txt"), "same", 1000);
+    write(f.src("edited.txt"), "original", 1000);
+    write(f.src("gone.txt"), "gone", 1000);
+    write(f.src("dir/deep.txt"), "deep", 1000);
+    f.run();
+
+    // Switched over, after changes on both sides since that run.
+    f.job.mode = SyncMode::TwoWay;
+    let setup = passivesync_core::engine::check_two_way_setup(&f.job, &f.state);
+    assert!(setup.is_ok(), "{setup:?}");
+    write(f.dst("edited.txt"), "edited in destination", 2000);
+    fs::remove_file(f.src("gone.txt")).unwrap();
+    write(f.src("new-src.txt"), "s", 2000);
+    write(f.dst("new-dst.txt"), "d", 2000);
+
+    let report = f.run();
+    // The source wins where they differ, and the other copy is kept.
+    assert_eq!(read(f.dst("edited.txt")), "original");
+    assert_eq!(report.conflicts, vec!["edited.txt".to_string()]);
+    let kept: Vec<_> = fs::read_dir(&f.job.destination)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("edited (conflict "))
+        .collect();
+    assert_eq!(kept.len(), 1, "destination's copy kept beside the file");
+    // Nothing is deleted. A file on one side only goes to the other.
+    assert_eq!(report.files_deleted, 0);
+    assert_eq!(read(f.src("gone.txt")), "gone");
+    assert_eq!(read(f.src("new-dst.txt")), "d");
+    assert_eq!(read(f.dst("new-src.txt")), "s");
+
+    // From here on it is an ordinary two-way job, deletes included.
+    assert_eq!(f.run().planned.len(), 1, "the kept copy goes across");
+    assert_eq!(f.run().planned, vec![]);
+    fs::remove_file(f.dst("same.txt")).unwrap();
+    f.run();
+    assert!(!f.src("same.txt").exists());
+}
+
+#[test]
+fn a_one_way_job_that_never_ran_cannot_switch_with_both_folders_full() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "a", 1000);
+    write(f.dst("b.txt"), "b", 1000);
+    f.job.mode = SyncMode::TwoWay;
+    assert!(passivesync_core::engine::check_two_way_setup(&f.job, &f.state).is_err());
+    assert!(run_job(&f.job, &f.state, RunOptions::default()).is_err());
+}
+
+#[test]
 fn two_way_setup_needs_one_empty_folder() {
     use passivesync_core::engine::check_two_way_setup;
     let mut f = Fixture::new(SyncMode::TwoWay);
@@ -729,11 +781,10 @@ fn snapshot_is_not_trusted_when_stale_or_made_for_other_settings() {
     assert!(!f.run().used_snapshot);
     assert!(!file.exists());
 
-    // Two-way jobs never use one. Both folders hold the same files, so
-    // the switch needs force.
+    // Two-way jobs never use one.
     f.job.snapshot.enabled = true;
     f.job.mode = SyncMode::TwoWay;
-    assert!(!f.run_forced().used_snapshot);
+    assert!(!f.run().used_snapshot);
     assert!(!f.run().used_snapshot);
 }
 
