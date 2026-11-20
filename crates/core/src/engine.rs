@@ -16,10 +16,10 @@ use crate::job::{Job, SyncMode};
 use crate::plan;
 use crate::platform::LowPriority;
 use crate::progress::{Progress, Tracker, ACTION_COST};
-use crate::scan::scan;
+use crate::scan::{self, scan};
 use crate::settings::Settings;
 use crate::snapshot;
-use crate::state::State;
+use crate::state::{Folders, State};
 
 pub use crate::exec::Report;
 
@@ -173,10 +173,20 @@ pub fn run_job_with(
     let two_way = job.mode == SyncMode::TwoWay;
     let state_file = State::file(state_dir, &job.name);
     let state = if two_way {
-        State::load(&state_file)?
+        State::load_for(&state_file, job)?
     } else {
         State::default()
     };
+
+    // A new two-way job has no record to tell which side changed a file,
+    // so every file that differs would be a conflict. It starts with one
+    // side empty instead.
+    if two_way && !options.force && state.is_new() {
+        let has_files = |tree: &crate::scan::Tree| tree.values().any(|e| !e.is_dir);
+        if has_files(&source) && has_files(&destination) {
+            bail!("{BOTH_HAVE_FILES}. Empty one of them, or run with force to go ahead");
+        }
+    }
 
     // A drive that is not mounted shows up as an empty folder. Acting on
     // that would delete everything on the other side.
@@ -270,7 +280,9 @@ pub fn run_job_with(
         } else {
             scan_both()?
         };
-        state.next(&source, &destination).save(&state_file)?;
+        let mut next = state.next(&source, &destination);
+        next.folders = Some(Folders::of(job));
+        next.save(&state_file)?;
     }
 
     if first_run && report.errors.is_empty() {
@@ -289,6 +301,27 @@ pub fn run_job_with(
         }
     }
     Ok(report)
+}
+
+const BOTH_HAVE_FILES: &str = "both folders already have files in them, and a new two-way job \
+     has to start with one of them empty so it cannot mistake every difference for a conflict";
+
+/// Checks a two-way job can be set up as it is: unless it has synced these
+/// folders before, at least one of them must be empty. A folder that cannot
+/// be reached yet is let through, and the job's first run checks again.
+pub fn check_two_way_setup(job: &Job, state_dir: &Path) -> Result<()> {
+    if job.mode != SyncMode::TwoWay {
+        return Ok(());
+    }
+    if !State::load_for(&State::file(state_dir, &job.name), job)?.is_new() {
+        return Ok(());
+    }
+    let filter = job.filter()?;
+    let has_files = |root: &Path| root.is_dir() && scan::has_files(root, &filter).unwrap_or(false);
+    if has_files(&job.source) && has_files(&job.destination) {
+        bail!("{BOTH_HAVE_FILES}");
+    }
+    Ok(())
 }
 
 /// Fewest file deletions the limit applies to, so tidying a small folder

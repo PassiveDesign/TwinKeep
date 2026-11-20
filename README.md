@@ -289,6 +289,18 @@ kept: in the archive if it is on, otherwise beside the file as
 `name (conflict <time>).ext`. If a file was deleted on one side and edited on
 the other, the edit wins.
 
+**Starting a two-way job.** A new two-way job has no record yet, so it could
+not tell which side changed a file, and every file that differs would become
+a conflict. So it has to start with at least one of its folders empty (folders
+with nothing in them but other empty folders count as empty, and only files the
+job syncs count). The desktop app and `passivesync job add` will not save a
+two-way job whose folders both have files in them, and the first run checks
+again in case files arrived in the meantime. Once the job has synced, files
+can be added on either side as usual. The record belongs to the job's folders:
+pointing the job at a different folder, or switching a one-way job to two-way,
+counts as a new start. A run by hand with force goes ahead anyway, merging the
+two folders with every difference treated as a conflict.
+
 **Files already in place.** On a job's first run (and the first run after its
 source or destination changes), files with the same size on both sides but
 different times are compared byte by byte. Where they match, the
@@ -418,7 +430,9 @@ command line tool has no such setting: run it from an administrator prompt.
 **Safety checks.** A run refuses to start if the source or destination cannot
 be reached. It also refuses if a side that had files is now empty and deletes
 would be carried across, since that is what an unplugged drive or dropped
-share looks like. `--force` overrides this.
+share looks like. A new two-way job refuses if both folders already have
+files (see [Starting a two-way job](#how-it-behaves)). `--force` overrides
+both.
 
 ## Layout
 

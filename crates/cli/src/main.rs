@@ -209,6 +209,7 @@ fn real_main() -> Result<()> {
                 bail!("a job named \"{}\" already exists", add.name);
             }
             let job = add.into_job()?;
+            passivesync_core::engine::check_two_way_setup(&job, &state_dir)?;
             config.jobs.push(job);
             config.save(&config_path)?;
             println!("Job added to {}", config_path.display());

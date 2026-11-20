@@ -144,6 +144,26 @@ pub fn scan(root: &Path, filter: &Filter) -> Result<Tree> {
     Ok(tree)
 }
 
+/// Whether `root` holds any file the job syncs. Stops at the first one, so
+/// it is quick on a large folder. Folders on their own do not count.
+pub fn has_files(root: &Path, filter: &Filter) -> Result<bool> {
+    let walker = WalkDir::new(root)
+        .min_depth(1)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let rel = e.path().strip_prefix(root).unwrap_or(e.path());
+            !filter.skips(rel, e.file_type().is_dir())
+        });
+    for item in walker {
+        let item = item.with_context(|| format!("scanning {}", root.display()))?;
+        if item.file_type().is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// How big a folder is.
 #[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FolderStats {

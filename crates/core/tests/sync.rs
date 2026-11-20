@@ -56,7 +56,18 @@ impl Fixture {
     }
 
     fn run(&self) -> Report {
-        let report = run_job(&self.job, &self.state, RunOptions::default()).unwrap();
+        self.run_with(RunOptions::default())
+    }
+
+    fn run_forced(&self) -> Report {
+        self.run_with(RunOptions {
+            force: true,
+            ..Default::default()
+        })
+    }
+
+    fn run_with(&self, options: RunOptions) -> Report {
+        let report = run_job(&self.job, &self.state, options).unwrap();
         assert_eq!(report.errors, vec![], "run had failures");
         report
     }
@@ -275,7 +286,7 @@ fn every_copy_is_listed_with_the_version_copied() {
     write(f.src("a.txt"), "12345", 1000);
     write(f.dst("b.txt"), "123", 2000);
     let mut copies: Vec<_> = f
-        .run()
+        .run_forced()
         .transfers
         .into_iter()
         .map(|t| (t.path, t.size, t.mtime_ms))
@@ -350,6 +361,7 @@ fn unreachable_folders_fail_the_run() {
 fn two_way_carries_changes_in_both_directions() {
     let f = Fixture::new(SyncMode::TwoWay);
     write(f.src("from-src.txt"), "s", 1000);
+    f.run();
     write(f.dst("from-dst.txt"), "d", 1000);
     write(f.dst("nested/deep.txt"), "deep", 1000);
     f.run();
@@ -434,11 +446,139 @@ fn two_way_conflict_keeps_both_versions() {
 }
 
 #[test]
+fn a_new_two_way_job_refuses_to_start_when_both_folders_have_files() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "a", 1000);
+    write(f.dst("b.txt"), "b", 1000);
+    let error = run_job(&f.job, &f.state, RunOptions::default()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("both folders already have files"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().ends_with("run with force to go ahead"),
+        "{error}"
+    );
+    assert!(
+        !f.src("b.txt").exists() && !f.dst("a.txt").exists(),
+        "nothing copied"
+    );
+    assert!(!passivesync_core::state::State::file(&f.state, &f.job.name).exists());
+
+    // Emptying one side lets it start.
+    fs::remove_file(f.dst("b.txt")).unwrap();
+    f.run();
+    assert_eq!(read(f.dst("a.txt")), "a");
+}
+
+#[test]
+fn a_new_two_way_job_counts_a_side_with_only_folders_as_empty() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "a", 1000);
+    fs::create_dir_all(f.dst("empty/inside")).unwrap();
+    f.run();
+    assert!(f.dst("a.txt").exists());
+    assert!(f.src("empty/inside").is_dir());
+}
+
+#[test]
+fn a_two_way_job_pointed_at_other_folders_starts_over() {
+    let mut f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "a", 1000);
+    write(f.src("b.txt"), "b", 1000);
+    f.run();
+
+    // A new destination that already holds a file. The old record says
+    // a.txt and b.txt were in the destination, so trusting it would
+    // delete them from the source.
+    f.job.destination = f.job.destination.with_file_name("dst2");
+    write(f.dst("other.txt"), "other", 1000);
+    let error = run_job(&f.job, &f.state, RunOptions::default()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("both folders already have files"),
+        "{error}"
+    );
+
+    let report = f.run_forced();
+    assert_eq!(report.files_deleted, 0);
+    assert!(f.src("a.txt").exists() && f.src("b.txt").exists());
+    assert!(f.src("other.txt").exists() && f.dst("a.txt").exists());
+}
+
+#[test]
+fn a_two_way_record_from_before_folders_were_kept_is_still_trusted() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "a", 1000);
+    f.run();
+    let file = passivesync_core::state::State::file(&f.state, &f.job.name);
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(record.as_object_mut().unwrap().remove("folders").is_some());
+    fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    write(f.dst("b.txt"), "b", 1000);
+    f.run();
+    assert!(f.src("b.txt").exists());
+}
+
+#[test]
+fn two_way_setup_needs_one_empty_folder() {
+    use passivesync_core::engine::check_two_way_setup;
+    let mut f = Fixture::new(SyncMode::TwoWay);
+    assert!(check_two_way_setup(&f.job, &f.state).is_ok(), "both empty");
+    write(f.src("a.txt"), "a", 1000);
+    assert!(
+        check_two_way_setup(&f.job, &f.state).is_ok(),
+        "destination empty"
+    );
+    write(f.dst("b.txt"), "b", 1000);
+    let error = check_two_way_setup(&f.job, &f.state).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("both folders already have files"),
+        "{error}"
+    );
+
+    // Only files the job syncs count.
+    f.job.exclude = vec!["b.txt".into()];
+    assert!(
+        check_two_way_setup(&f.job, &f.state).is_ok(),
+        "excluded file"
+    );
+    f.job.exclude = vec![];
+
+    // A folder that cannot be reached is left for the first run to check.
+    let real = f.job.destination.clone();
+    f.job.destination = real.with_file_name("not-there");
+    assert!(
+        check_two_way_setup(&f.job, &f.state).is_ok(),
+        "missing folder"
+    );
+    f.job.destination = real;
+
+    // One-way jobs, and two-way jobs that have synced these folders, are fine.
+    f.job.mode = SyncMode::OneWay;
+    assert!(check_two_way_setup(&f.job, &f.state).is_ok(), "one-way");
+    f.job.mode = SyncMode::TwoWay;
+    fs::remove_file(f.dst("b.txt")).unwrap();
+    f.run();
+    write(f.dst("b.txt"), "b", 1000);
+    assert!(
+        check_two_way_setup(&f.job, &f.state).is_ok(),
+        "synced before"
+    );
+}
+
+#[test]
 fn two_way_first_run_with_different_files_is_a_conflict_not_a_loss() {
     let f = Fixture::new(SyncMode::TwoWay);
     write(f.src("doc.txt"), "source version", 1000);
     write(f.dst("doc.txt"), "destination version", 2000);
-    let report = f.run();
+    let report = f.run_forced();
     assert_eq!(report.conflicts.len(), 1);
     let names: Vec<_> = fs::read_dir(&f.job.source).unwrap().collect();
     assert_eq!(names.len(), 2, "winner and the saved loser");
@@ -589,10 +729,11 @@ fn snapshot_is_not_trusted_when_stale_or_made_for_other_settings() {
     assert!(!f.run().used_snapshot);
     assert!(!file.exists());
 
-    // Two-way jobs never use one.
+    // Two-way jobs never use one. Both folders hold the same files, so
+    // the switch needs force.
     f.job.snapshot.enabled = true;
     f.job.mode = SyncMode::TwoWay;
-    assert!(!f.run().used_snapshot);
+    assert!(!f.run_forced().used_snapshot);
     assert!(!f.run().used_snapshot);
 }
 
@@ -763,7 +904,7 @@ fn a_new_two_way_job_does_not_call_matching_files_conflicts() {
     let f = Fixture::new(SyncMode::TwoWay);
     write(f.src("a.txt"), "same", 1_000);
     write(f.dst("a.txt"), "same", 9_000);
-    let report = f.run();
+    let report = f.run_forced();
     assert_eq!(report.matched_by_content, 1);
     assert!(report.conflicts.is_empty());
     assert_eq!(report.changes(), 0);
