@@ -23,14 +23,20 @@
   --pad: 16px; --r: 4px;
   --insp-w: 320px;
 
-  /* ground: light */
-  --bg: #f6f6f4; --pane: #ffffff; --hi: #ececea; --line: #e2e2df; --line2: #cfcfcb;
-  --text: #18181b; --muted: #5d5d66; --faint: #8b8b93;
+  /* ground: paper. Hairlines and spacing do the work; the chrome casts no
+     shadow. Every text colour below clears 4.5:1 on the ground, and the two
+     lane greys are 4.1:1 and 1.9:1 against the lane strip, so a run that
+     changed files reads at a glance while one with nothing to do stays quiet. */
+  --bg: #f4f3f0; --pane: #fbfbf9; --hi: #eae8e2; --line: #e4e2dd; --line2: #cfcdc7;
+  --text: #15171a; --muted: #5a6068; --faint: #6b7178;
   /* signals: fixed across colourways */
-  --good: #15803d; --bad: #c8102e; --warn: #b45309;
-  --accent: #1f6fe0; --accent-ink: #ffffff;
-  --done: color-mix(in oklab, var(--text) 45%, transparent);
-  --quiet: color-mix(in oklab, var(--text) 18%, transparent);
+  --good: #1a7f4b; --bad: #b3261e; --warn: #96540a;
+  --accent: #1f5fd0; --accent-ink: #ffffff;
+  --done: color-mix(in oklab, var(--text) 58%, transparent);
+  --quiet: color-mix(in oklab, var(--text) 30%, transparent);
+  --lane: #eae8e3;
+  --lane-tick: #e0ded9;
+  --shadow: 0 18px 44px rgba(20, 22, 26, .18);
 }
 :root[data-mode="dark"] {
   color-scheme: dark;
@@ -41,26 +47,29 @@
   --accent: #4f9dff; --accent-ink: #04101f;
   --done: color-mix(in oklab, var(--text) 42%, transparent);
   --quiet: color-mix(in oklab, var(--text) 16%, transparent);
+  --lane: color-mix(in oklab, var(--line) 55%, transparent);
+  --lane-tick: color-mix(in oklab, var(--line) 75%, transparent);
+  --shadow: 0 30px 80px rgba(0, 0, 0, .45);
 }
 /* colourways: the accent only */
-:root[data-colourway="forest"] { --accent: #1f7a45; --accent-ink: #ffffff; }
+:root[data-colourway="forest"] { --accent: #1c7a45; --accent-ink: #ffffff; }
 :root[data-colourway="forest"][data-mode="dark"] { --accent: #6cc48a; --accent-ink: #0b1a10; }
-:root[data-colourway="ocean"] { --accent: #0f766e; --accent-ink: #ffffff; }
+:root[data-colourway="ocean"] { --accent: #0d7168; --accent-ink: #ffffff; }
 :root[data-colourway="ocean"][data-mode="dark"] { --accent: #3fd0c9; --accent-ink: #03201e; }
-:root[data-colourway="ember"] { --accent: #c2410c; --accent-ink: #ffffff; }
+:root[data-colourway="ember"] { --accent: #b8472a; --accent-ink: #ffffff; }
 :root[data-colourway="ember"][data-mode="dark"] { --accent: #ff8a70; --accent-ink: #2a0f08; }
-:root[data-colourway="violet"] { --accent: #6d3fd6; --accent-ink: #ffffff; }
+:root[data-colourway="violet"] { --accent: #6a3ad4; --accent-ink: #ffffff; }
 :root[data-colourway="violet"][data-mode="dark"] { --accent: #a78bfa; --accent-ink: #160d2e; }
-:root[data-colourway="mono"] { --accent: #27272a; --accent-ink: #ffffff; }
+:root[data-colourway="mono"] { --accent: #24262c; --accent-ink: #ffffff; }
 :root[data-colourway="mono"][data-mode="dark"] { --accent: #e7e7ea; --accent-ink: #111113; }
 
 /* The swatches in Preferences show each accent in the current mode. */
-.swatch[data-way="classic"] { --a: #1f6fe0; }
-.swatch[data-way="forest"] { --a: #1f7a45; }
-.swatch[data-way="ocean"] { --a: #0f766e; }
-.swatch[data-way="ember"] { --a: #c2410c; }
-.swatch[data-way="violet"] { --a: #6d3fd6; }
-.swatch[data-way="mono"] { --a: #27272a; }
+.swatch[data-way="classic"] { --a: #1f5fd0; }
+.swatch[data-way="forest"] { --a: #1c7a45; }
+.swatch[data-way="ocean"] { --a: #0d7168; }
+.swatch[data-way="ember"] { --a: #b8472a; }
+.swatch[data-way="violet"] { --a: #6a3ad4; }
+.swatch[data-way="mono"] { --a: #24262c; }
 :root[data-mode="dark"] .swatch[data-way="classic"] { --a: #4f9dff; }
 :root[data-mode="dark"] .swatch[data-way="forest"] { --a: #6cc48a; }
 :root[data-mode="dark"] .swatch[data-way="ocean"] { --a: #3fd0c9; }
@@ -203,8 +212,10 @@ main { min-height: 0; overflow-y: auto; }
 
 /* the lane: one row of time */
 .lane { position: relative; height: 100%; min-height: 42px; overflow: hidden; }
-.lane.big { height: 34px; min-height: 0; border-radius: var(--r); background: color-mix(in oklab, var(--line) 50%, transparent); }
-.lane .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in oklab, var(--line) 75%, transparent); }
+.lane.big { height: 34px; min-height: 0; border-radius: var(--r); background: var(--lane); }
+/* on a bright ground an empty lane needs a hairline to read as a strip */
+:root[data-mode="light"] .lane { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--line2) 55%, transparent); }
+.lane .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--lane-tick); }
 .lane .b { position: absolute; top: 32%; bottom: 32%; min-width: 3px; border-radius: 2px; background: var(--done); transform: translateX(-1px); }
 .lane.big .b { top: 22%; bottom: 22%; }
 .lane .b.quiet { background: var(--quiet); top: 40%; bottom: 40%; }
@@ -330,7 +341,7 @@ main { min-height: 0; overflow-y: auto; }
 /* --------------------------------------------------------- activity view */
 #view-activity { padding: 0 0 24px; }
 .act-chart { padding: 12px var(--pad) 10px; border-bottom: 1px solid var(--line); }
-.act-chart .lane { height: 64px; min-height: 0; border-radius: var(--r); background: color-mix(in oklab, var(--line) 35%, transparent); }
+.act-chart .lane { height: 64px; min-height: 0; border-radius: var(--r); background: var(--lane); }
 .act-chart .lane .tk { position: absolute; bottom: 0; width: 3px; transform: translateX(-1px); border-radius: 1px 1px 0 0; background: var(--done); }
 .act-chart .lane .tk.warn { background: var(--warn); } .act-chart .lane .tk.fail { background: var(--bad); }
 .activity { list-style: none; margin: 0; padding: 0; }
@@ -381,9 +392,11 @@ footer.status span:empty { display: none; }
 dialog {
   border: 1px solid var(--line2); border-radius: 6px; background: var(--pane); color: var(--text);
   padding: 20px 22px; width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, .45);
+  box-shadow: var(--shadow);
 }
 dialog::backdrop { background: rgba(0, 0, 0, .5); }
+:root[data-mode="light"] dialog::backdrop { background: rgba(30, 32, 36, .35); }
+:root[data-mode="light"] .tip { box-shadow: 0 10px 26px rgba(20, 22, 26, .16); }
 dialog[open] { display: flex; flex-direction: column; }
 dialog.wide { width: min(820px, calc(100vw - 32px)); }
 dialog.tall { height: calc(100vh - 48px); }
