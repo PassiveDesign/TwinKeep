@@ -213,7 +213,8 @@ function statusLine({ job, running, last, retry }) {
     );
   }
   if (last && !last.ok) {
-    // The engine refuses to run when a side has emptied. Offer the override.
+    // The engine refuses to run when a side has emptied, or when a new
+    // two-way job finds files on both sides. Offer the override.
     const blocked = /run with force/.test(last.text);
     return h(
       "div",
@@ -226,8 +227,12 @@ function statusLine({ job, running, last, retry }) {
             onclick: () =>
               confirmThen(
                 `Run "${job.name}" anyway?`,
-                "One side looks empty. Running will delete the matching files on the other side. " +
-                  "Only continue if the folder really is meant to be empty.",
+                /both folders already have files/.test(last.text)
+                  ? "Both folders have files and the job has not synced them before. Every file " +
+                    "that differs will be treated as a conflict: the newer copy wins and the other " +
+                    "is kept beside it. Only continue if you mean to merge the two folders."
+                  : "One side looks empty. Running will delete the matching files on the other side. " +
+                    "Only continue if the folder really is meant to be empty.",
                 "Run anyway",
                 () => act("run_now", { name: job.name, force: true }),
               ),

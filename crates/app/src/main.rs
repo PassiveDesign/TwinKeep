@@ -365,6 +365,23 @@ fn save_job(
     job: Job,
 ) -> Result<(), String> {
     job.validate().map_err(text)?;
+    // A two-way job has to start with one folder empty. This is checked
+    // when the job is new or its folders or direction change, so other
+    // edits are never held up by it.
+    let old = original.as_ref().and_then(|name| {
+        app.lock()
+            .config
+            .jobs
+            .iter()
+            .find(|j| &j.name == name)
+            .cloned()
+    });
+    let set_up_anew = old.map_or(true, |old| {
+        old.mode != job.mode || old.source != job.source || old.destination != job.destination
+    });
+    if set_up_anew {
+        engine::check_two_way_setup(&job, &app.state_dir).map_err(text)?;
+    }
     {
         let mut inner = app.lock();
         let before = inner.config.clone();

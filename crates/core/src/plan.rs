@@ -146,6 +146,31 @@ pub fn one_way(source: &Tree, destination: &Tree, propagate_deletes: bool) -> Pl
     b.finish()
 }
 
+/// The first two-way run of a job that has synced these folders one way
+/// before. The destination should already match the source, so the source
+/// wins wherever they differ, with the destination's copy kept as for a
+/// conflict. Nothing is deleted: with no two-way record yet, a file on one
+/// side only is taken to be new, and goes to the other.
+pub fn changeover(source: &Tree, destination: &Tree) -> Plan {
+    let mut b = Builder::default();
+    for (path, s) in source {
+        match destination.get(path) {
+            None => b.bring(Side::Destination, path, s, false),
+            Some(d) if s.is_dir != d.is_dir => b.skip_type_mismatch(path),
+            Some(d) if !s.matches(d, CROSS_SIDE_TOLERANCE_MS) => {
+                b.bring(Side::Destination, path, s, true)
+            }
+            Some(_) => {}
+        }
+    }
+    for (path, d) in destination {
+        if !source.contains_key(path) {
+            b.bring(Side::Source, path, d, false);
+        }
+    }
+    b.finish()
+}
+
 /// Sync: carry each side's changes since the last run to the other side.
 pub fn two_way(source: &Tree, destination: &Tree, state: &State, propagate_deletes: bool) -> Plan {
     let mut b = Builder::default();

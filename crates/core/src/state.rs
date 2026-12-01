@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::job::Job;
 use crate::scan::{Entry, Tree};
 
 /// Slack allowed between the two sides' modification times, since network
@@ -23,7 +24,27 @@ pub struct Synced {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
+    /// The folders the record is for. A job pointed at other folders starts
+    /// over, since what it saw in the old ones says nothing about the new.
+    /// Missing from records written before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Folders>,
     pub entries: BTreeMap<String, Synced>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Folders {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+}
+
+impl Folders {
+    pub fn of(job: &Job) -> Folders {
+        Folders {
+            source: job.source.clone(),
+            destination: job.destination.clone(),
+        }
+    }
 }
 
 impl State {
@@ -38,6 +59,22 @@ impl State {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading state file {}", path.display())),
         }
+    }
+
+    /// What `job` remembers from its last run, or nothing if that was with
+    /// other folders.
+    pub fn load_for(path: &Path, job: &Job) -> Result<Self> {
+        let state = Self::load(path)?;
+        match &state.folders {
+            Some(folders) if *folders != Folders::of(job) => Ok(Self::default()),
+            _ => Ok(state),
+        }
+    }
+
+    /// Whether the job has never had a file in place on both sides: a new
+    /// job, or one whose folders have changed.
+    pub fn is_new(&self) -> bool {
+        self.entries.is_empty()
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -79,6 +116,9 @@ impl State {
                 }
             }
         }
-        State { entries }
+        State {
+            folders: self.folders.clone(),
+            entries,
+        }
     }
 }
