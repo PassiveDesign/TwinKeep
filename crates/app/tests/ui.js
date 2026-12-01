@@ -336,6 +336,8 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert(darkBg === 'rgb(17, 17, 19)', 'dark theme applies on a light system: ' + darkBg);
+    const darkTokens = await page.evaluate(() => [...['--lane', '--done', '--quiet', '--accent']].map(n => getComputedStyle(document.documentElement).getPropertyValue(n).trim()));
+    assert(darkTokens[0].includes('color-mix') && darkTokens[3] === '#4f9dff', 'dark mode keeps its own lane colour and accent: ' + JSON.stringify(darkTokens));
     await page.fill('#p-parallel', '4'); await page.locator('#p-parallel').blur();
     // colourways
     const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
@@ -395,7 +397,9 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.selectOption('#p-theme', 'light');
     await page.waitForFunction(() => document.documentElement.dataset.mode === 'light');
     const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    assert(bg === 'rgb(246, 246, 244)', 'light theme applies on a dark system: ' + bg);
+    assert(bg === 'rgb(244, 243, 240)', 'light theme applies on a dark system: ' + bg);
+    const lightTokens = await page.evaluate(() => { const s = getComputedStyle(document.documentElement); return { lane: s.getPropertyValue('--lane').trim(), done: s.getPropertyValue('--done').trim(), ink: s.getPropertyValue('--text').trim() }; });
+    assert(lightTokens.lane === '#eae8e3' && lightTokens.done.includes('58%') && lightTokens.ink === '#15171a', 'light mode has its own ground, lane strip and greys: ' + JSON.stringify(lightTokens));
     assert(await page.isHidden('#p-wake-section') && await page.isHidden('#p-admin-section') && await page.isHidden('#p-windows-head') && await page.isVisible('#p-startup') && await page.isVisible('#p-low'), 'Windows-only preferences are left out elsewhere');
     await page.click('#tab-jobs');
     assert(!(await page.innerText('#inspector')).includes('Shadow copy'), 'no shadow copy option elsewhere');

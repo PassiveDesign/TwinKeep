@@ -117,8 +117,10 @@ double-click `passivesync-desktop.exe`. It needs the WebView2 runtime, which
 is part of Windows 11 and of up-to-date Windows 10.
 
 The app is set in IBM Plex Sans, with JetBrains Mono for paths, times and
-figures. Both are bundled in `crates/app/ui/fonts` under the SIL Open Font
-License.
+figures. Light and dark are the same layout: light is a paper ground with
+hairlines where dark is graphite, and each colourway has a darker form of
+its accent so it still reads on paper. Both are bundled in
+`crates/app/ui/fonts` under the SIL Open Font License.
 
 To build it yourself: `cargo build --release -p passivesync-app`. On Linux
 that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
