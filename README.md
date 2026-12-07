@@ -1,4 +1,4 @@
-# PassiveSync
+# TwinKeep
 
 Syncs files and folders with jobs. Each job goes from a source folder to a
 destination folder, which can be local or on a network share.
@@ -31,7 +31,7 @@ are the `[settings]` table of the config file.
 | --- | --- |
 | Appearance | Light, dark, or match the system |
 | Colourway | The accent colour: Classic (blue), Forest, Ocean, Ember, Violet or Mono. Each has a light and a dark form |
-| Open PassiveSync at start-up | Starts the app hidden in the tray when you sign in |
+| Open TwinKeep at start-up | Starts the app hidden in the tray when you sign in |
 | Jobs running at the same time | When more jobs than this are due, the rest wait. Default 2 |
 | Run jobs at low priority | Syncing gives way to other programs for the processor and the disk |
 | Wake the computer for scheduled jobs | Windows. Wakes the computer from sleep for daily and cron jobs |
@@ -39,7 +39,7 @@ are the `[settings]` table of the config file.
 
 ## Desktop app
 
-`passivesync-desktop` lists every job and lets you add, edit, run, preview,
+`twinkeep-desktop` lists every job and lets you add, edit, run, preview,
 switch off, and delete jobs. Real-time and scheduled jobs run in the
 background for as long as the app is open.
 
@@ -113,7 +113,7 @@ Around the list:
   jobs never run twice at once.
 
 On Windows, download it as described under [Windows](#windows) and
-double-click `passivesync-desktop.exe`. It needs the WebView2 runtime, which
+double-click `twinkeep-desktop.exe`. It needs the WebView2 runtime, which
 is part of Windows 11 and of up-to-date Windows 10.
 
 The app is set in IBM Plex Sans, with JetBrains Mono for paths, times and
@@ -122,7 +122,7 @@ hairlines where dark is graphite, and each colourway has a darker form of
 its accent so it still reads on paper. Both are bundled in
 `crates/app/ui/fonts` under the SIL Open Font License.
 
-To build it yourself: `cargo build --release -p passivesync-app`. On Linux
+To build it yourself: `cargo build --release -p twinkeep-app`. On Linux
 that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
 `libayatana-appindicator3-dev`, `librsvg2-dev` and `libxdo-dev`.
 
@@ -131,27 +131,27 @@ that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
 Needs [Rust](https://rustup.rs) 1.80 or later.
 
 ```sh
-cargo build --release        # binary at target/release/passivesync
+cargo build --release        # binary at target/release/twinkeep
 
 # A real-time one-way backup to a network share, keeping old revisions 90 days
-passivesync job add documents \
+twinkeep job add documents \
     --source ~/Documents --destination /mnt/nas/backups/documents \
     --realtime --copy delta --archive --archive-retention-days 90
 
 # A two-way sync that runs every 5 minutes
-passivesync job add projects \
+twinkeep job add projects \
     --source ~/Projects --destination /mnt/nas/projects \
     --mode two-way --every 300
 
-passivesync job list
-passivesync sync documents --dry-run   # show what would happen
-passivesync sync documents             # run once now
-passivesync run                        # keep all triggered jobs running
-passivesync log documents --errors     # past runs that had a problem
-passivesync catalogue documents        # file types, sizes, duplicates, ...
-passivesync catalogue documents --search ".pdf invoice"
-passivesync job export jobs.toml       # save every job to a file
-passivesync job import jobs.toml       # add the jobs from a file, turned off
+twinkeep job list
+twinkeep sync documents --dry-run   # show what would happen
+twinkeep sync documents             # run once now
+twinkeep run                        # keep all triggered jobs running
+twinkeep log documents --errors     # past runs that had a problem
+twinkeep catalogue documents        # file types, sizes, duplicates, ...
+twinkeep catalogue documents --search ".pdf invoice"
+twinkeep job export jobs.toml       # save every job to a file
+twinkeep job import jobs.toml       # add the jobs from a file, turned off
 ```
 
 Add `--verify` to `job add` to check every copy by checksum, `--snapshot` to
@@ -168,36 +168,36 @@ snapshot.
 Every run of the CI workflow builds two downloads. Open the latest run under
 the repo's **Actions** tab and look in its **Artifacts** section.
 
-- **`passivesync-windows-installer`** holds `PassiveSync_<version>_x64-setup.exe`.
+- **`twinkeep-windows-installer`** holds `TwinKeep_<version>_x64-setup.exe`.
   It installs the app for the current user without needing administrator
   rights, adds a Start menu entry and an uninstaller, and puts the command
-  line tool `passivesync.exe` in the same folder. The installer is not
+  line tool `twinkeep.exe` in the same folder. The installer is not
   code-signed, so Windows SmartScreen will warn the first time: choose
   **More info**, then **Run anyway**.
-- **`passivesync-windows-x64`** holds the two programs on their own, to run
-  without installing: `passivesync-desktop.exe` (the app) and
-  `passivesync.exe` (the command line tool).
+- **`twinkeep-windows-x64`** holds the two programs on their own, to run
+  without installing: `twinkeep-desktop.exe` (the app) and
+  `twinkeep.exe` (the command line tool).
 
 To build the installer yourself on Windows, from `crates/app`:
-`cargo build --release -p passivesync` then
+`cargo build --release -p twinkeep` then
 `npx @tauri-apps/cli@2 build --bundles nsis --config tauri.installer.conf.json`.
 
-For the command line, in PowerShell from the folder holding `passivesync.exe`:
+For the command line, in PowerShell from the folder holding `twinkeep.exe`:
 
 ```powershell
 # A one-way backup you run by hand, keeping old revisions
-.\passivesync.exe job add documents `
+.\twinkeep.exe job add documents `
     --source "$HOME\Documents" --destination "D:\Backups\Documents" --archive
 
-.\passivesync.exe sync documents --dry-run   # show what would happen
-.\passivesync.exe sync documents             # run once now
+.\twinkeep.exe sync documents --dry-run   # show what would happen
+.\twinkeep.exe sync documents             # run once now
 
 # A real-time two-way sync to a network share
-.\passivesync.exe job add projects `
+.\twinkeep.exe job add projects `
     --source "C:\Projects" --destination "\\nas\share\Projects" `
     --mode two-way --realtime --rescan 300
 
-.\passivesync.exe run                        # keep triggered jobs running; Ctrl-C stops
+.\twinkeep.exe run                        # keep triggered jobs running; Ctrl-C stops
 ```
 
 The destination can be a local folder, a mapped drive (`Z:\backups`) or a UNC
@@ -207,7 +207,7 @@ missing, but the folder above it must already exist.
 ### Linux (Flatpak)
 
 `packaging/flatpak` builds the desktop app and the command line tool as a
-Flatpak, `io.github.PassiveDesign.PassiveSync`. It needs `flatpak-builder`
+Flatpak, `io.github.PassiveDesign.TwinKeep`. It needs `flatpak-builder`
 (the `org.flatpak.Builder` app), the GNOME 51 SDK and the Rust extension:
 
 ```sh
@@ -216,7 +216,7 @@ flatpak install --user flathub org.flatpak.Builder org.gnome.Sdk//51 \
 cd packaging/flatpak
 git clone --depth 1 https://github.com/flathub/shared-modules.git   # once
 flatpak run org.flatpak.Builder --user --install --force-clean \
-    --disable-rofiles-fuse build-dir io.github.PassiveDesign.PassiveSync.yml
+    --disable-rofiles-fuse build-dir io.github.PassiveDesign.TwinKeep.yml
 ```
 
 The build runs offline, so the crates it needs are listed in
@@ -228,17 +228,17 @@ How the Flatpak differs from a plain build:
 
 - The app can read and write any folder on the computer, including mounted
   drives and network shares, but it has no network access of its own.
-- **Open PassiveSync at start-up** asks the desktop through the Background
+- **Open TwinKeep at start-up** asks the desktop through the Background
   portal. Some desktops ask you to allow it the first time.
 - Jobs are kept in
-  `~/.var/app/io.github.PassiveDesign.PassiveSync/config/passivesync/config.toml`,
-  not `~/.config/passivesync`. Use **Import** to bring jobs over.
+  `~/.var/app/io.github.PassiveDesign.TwinKeep/config/twinkeep/config.toml`,
+  not `~/.config/twinkeep`. Use **Import** to bring jobs over.
 - The command line tool is inside it:
-  `flatpak run --command=passivesync io.github.PassiveDesign.PassiveSync job list`.
+  `flatpak run --command=twinkeep io.github.PassiveDesign.TwinKeep job list`.
 - If the window does not open on Wayland with an NVIDIA graphics card (the
   log shows `Error 71 (Protocol error) dispatching to Wayland display`), turn
   off WebKit's DMA-BUF renderer for this app:
-  `flatpak override --user --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 io.github.PassiveDesign.PassiveSync`.
+  `flatpak override --user --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 io.github.PassiveDesign.TwinKeep`.
 
 Options that only work on Windows (waking for scheduled jobs, running as
 administrator, shadow copies) are left out of the app and the command line on
@@ -247,9 +247,9 @@ other systems.
 ## Config file
 
 Jobs live in a TOML file in the per-user config folder
-(`~/.config/passivesync/config.toml` on Linux, `%APPDATA%\PassiveSync\config\config.toml`
-on Windows, `~/Library/Application Support/PassiveSync/config.toml` on macOS).
-Pass `--config <file>` or set `PASSIVESYNC_CONFIG` to use another. The CLI
+(`~/.config/twinkeep/config.toml` on Linux, `%APPDATA%\TwinKeep\config\config.toml`
+on Windows, `~/Library/Application Support/TwinKeep/config.toml` on macOS).
+Pass `--config <file>` or set `TWINKEEP_CONFIG` to use another. The CLI
 writes it, and it can be edited by hand:
 
 ```toml
@@ -291,7 +291,7 @@ rescan_secs = 900                # optional: also run on a timer
 [jobs.archive]
 enabled = true
 retention_days = 90              # optional
-# path = "/mnt/nas/revisions"    # optional, defaults to <folder>/.passivesync/archive
+# path = "/mnt/nas/revisions"    # optional, defaults to <folder>/.twinkeep/archive
 
 [jobs.snapshot]                  # one-way jobs only
 enabled = true                   # remember the destination between runs
@@ -319,7 +319,7 @@ the other, the edit wins.
 not tell which side changed a file, and every file that differs would become
 a conflict. So it has to start with at least one of its folders empty (folders
 with nothing in them but other empty folders count as empty, and only files the
-job syncs count). The desktop app and `passivesync job add` will not save a
+job syncs count). The desktop app and `twinkeep job add` will not save a
 two-way job whose folders both have files in them, and the first run checks
 again in case files arrived in the meantime. Once the job has synced, files
 can be added on either side as usual. The record belongs to the job's folders:
@@ -366,7 +366,7 @@ renamed into place, so a half-written file is never visible.
 
 **Archive.** Old revisions from one run go under
 `<archive>/<YYYYMMDD-HHMMSS>/<original path>`. The default archive is
-`.passivesync/archive` inside the folder the revision came from, and that
+`.twinkeep/archive` inside the folder the revision came from, and that
 folder is never synced.
 
 **Real time.** The source (and for two-way jobs, the destination) is watched
@@ -449,7 +449,7 @@ put in the lowest best-effort class. It is not available on macOS.
 **Waking the computer (Windows).** For a job on a daily time or cron
 schedule, a wake timer is set for one minute before the run, and the system
 is held awake until the run ends. Timer jobs ("every N minutes") and
-real-time jobs do not wake the computer. It needs PassiveSync left running
+real-time jobs do not wake the computer. It needs TwinKeep left running
 (the tray is enough) and "Allow wake timers" enabled in the Windows power
 plan. It wakes from sleep, and from hibernate where the hardware allows, but
 cannot start a computer that is shut down.
@@ -471,7 +471,7 @@ both.
 ## Layout
 
 ```
-crates/core   passivesync-core: the engine, usable by any front end
+crates/core   twinkeep-core: the engine, usable by any front end
   job.rs        job settings and validation
   config.rs     the TOML config file
   scan.rs       walks a folder
@@ -488,8 +488,8 @@ crates/core   passivesync-core: the engine, usable by any front end
   platform.rs   low priority, wake timers and keep-awake, per operating system
   engine.rs     one full run of a job
   runner.rs     real-time watching, schedules, and the real-time failsafes
-crates/cli    passivesync: the command line front end
-crates/app    passivesync-desktop: the desktop app (Tauri)
+crates/cli    twinkeep: the command line front end
+crates/app    twinkeep-desktop: the desktop app (Tauri)
   src/main.rs   commands the window calls, background runner, tray icon
   src/admin.rs  administrator rights on Windows
   src/autostart.rs  the start-up entry, through the portal in a Flatpak
