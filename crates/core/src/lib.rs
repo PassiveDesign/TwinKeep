@@ -12,6 +12,7 @@ pub mod engine;
 pub mod exec;
 pub mod job;
 pub mod joblog;
+pub mod migrate;
 pub mod plan;
 pub mod platform;
 pub mod progress;
@@ -28,10 +29,10 @@ pub use job::{ArchivePolicy, CopyMode, Job, SnapshotPolicy, SyncMode, Trigger};
 pub use progress::{Phase, Progress};
 pub use settings::{Colourway, Settings, Theme};
 
-/// Folder PassiveSync keeps inside a synced root for its own files
+/// Folder TwinKeep keeps inside a synced root for its own files
 /// (archived revisions). It is never synced.
-pub const INTERNAL_DIR: &str = ".passivesync";
+pub const INTERNAL_DIR: &str = ".twinkeep";
 
 /// Suffix of the temporary file a whole-file copy writes before renaming it
 /// into place. Files with this suffix are never synced.
-pub const TEMP_SUFFIX: &str = ".pstmp";
+pub const TEMP_SUFFIX: &str = ".tktmp";

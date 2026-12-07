@@ -163,7 +163,7 @@ mod system {
     /// Ids of shadow copies this program made and has not yet deleted, kept
     /// on disk so that ones left behind by a crash can be cleared later.
     fn ledger() -> PathBuf {
-        std::env::temp_dir().join("passivesync-shadows.txt")
+        std::env::temp_dir().join("twinkeep-shadows.txt")
     }
 
     fn is_id(id: &str) -> bool {

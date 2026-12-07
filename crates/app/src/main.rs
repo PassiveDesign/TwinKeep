@@ -959,7 +959,15 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
-    let config_path = std::env::var_os("PASSIVESYNC_CONFIG")
+    // Bring the pre-rename storage over before anything reads or writes it.
+    if let Some(report) = twinkeep_core::migrate::migrate_default_storage() {
+        log::info!("{}", report.summary);
+        for warning in &report.warnings {
+            log::warn!("{warning}");
+        }
+    }
+    let config_path = std::env::var_os("TWINKEEP_CONFIG")
+        .or_else(|| std::env::var_os(twinkeep_core::migrate::LEGACY_CONFIG_ENV))
         .map(PathBuf::from)
         .map(|path| std::path::absolute(&path).unwrap_or(path))
         .or_else(|| config::default_path().ok())
@@ -1067,6 +1075,17 @@ fn main() {
             // On its own thread, as the desktop may ask the user first.
             let autostart_handle = handle.clone();
             thread::spawn(move || {
+                // Bring the pre-rename start-up entry over (or clear it when
+                // the preference is off) before the repair pass runs.
+                let sandboxed = cfg!(target_os = "linux") && autostart::sandboxed();
+                if let Some(report) =
+                    twinkeep_core::migrate::migrate_autostart(start_at_login, sandboxed)
+                {
+                    log::info!("{}", report.summary);
+                    for warning in &report.warnings {
+                        log::warn!("{warning}");
+                    }
+                }
                 if let Err(error) = autostart::apply_at_launch(&autostart_handle, start_at_login) {
                     log::warn!("{error}");
                 }

@@ -51,15 +51,18 @@ impl Entry {
 /// The ordering puts a folder before everything inside it.
 pub type Tree = BTreeMap<String, Entry>;
 
-/// Whether a path belongs to PassiveSync itself and must never be synced.
+/// Whether a path belongs to TwinKeep itself and must never be synced.
+///
+/// A folder from the earlier name counts too, so an old one inside a synced
+/// root never turns into syncable content.
 pub fn is_internal(rel: &Path) -> bool {
-    rel.components()
-        .next()
-        .is_some_and(|c| c.as_os_str() == crate::INTERNAL_DIR)
-        || rel
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(crate::TEMP_SUFFIX))
+    if let Some(first) = rel.components().next() {
+        let name = first.as_os_str();
+        if name == crate::INTERNAL_DIR || name == crate::migrate::LEGACY_INTERNAL_DIR {
+            return true;
+        }
+    }
+    rel.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(crate::TEMP_SUFFIX))
 }
 
 /// What a job syncs: everything under its folders except what `exclude`

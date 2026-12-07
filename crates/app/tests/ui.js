@@ -33,7 +33,7 @@ const mock = () => {
       last: { at: back(180), job: 'Music', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: a.mp3: Access is denied.', 'Failed: b.mp3: Access is denied.'] } },
   ];
   if (window.noJobs) jobs.length = 0;
-  const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\config.toml', load_error: null,
+  const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\TwinKeep\\config\\config.toml', load_error: null,
     settings: { theme: 'system', colourway: 'classic', start_at_login: false, max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
   window.calls = []; let onChanged = () => {};
   // the runs on the timeline: Documents changed files, found nothing to do, and failed once; Projects is due in an hour
@@ -57,7 +57,7 @@ const mock = () => {
       window.calls.push([cmd, args]);
       if (cmd === 'snapshot') return JSON.parse(JSON.stringify(state));
       if (cmd === 'job_log' && args.name !== 'Documents') return { path: `C:\\logs\\${args.name.toLowerCase()}.log`, entries: [{ at: '2026-11-11 09:00:00', job: args.name, ok: true, text: `only run of ${args.name}`, details: [] }] };
-      if (cmd === 'job_log') return { path: 'C:\\Users\\me\\AppData\\Roaming\\PassiveSync\\config\\logs\\documents.log', entries: window.logCleared ? [] : [
+      if (cmd === 'job_log') return { path: 'C:\\Users\\me\\AppData\\Roaming\\TwinKeep\\config\\logs\\documents.log', entries: window.logCleared ? [] : [
         { at: '2026-11-11 16:02:10', job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived, 2 verified; wrote 12 of 12 bytes', details: [], folders: ['(top folder): 1 updated', 'Invoices: 1 created'] },
         { at: '2026-11-11 15:40:00', job: 'Documents', ok: false, text: '0 created, 0 updated, 0 deleted, 0 archived; 2 failed', details: ['Failed: budget.xlsx: The process cannot access the file because it is being used by another process.', 'Failed: notes.txt: checksum mismatch: the copy does not match the source'] },
         { at: '2026-11-11 15:10:00', job: 'Documents', ok: false, text: 'destination folder \\\\nas\\backups\\Documents is not reachable', details: [] },
@@ -73,7 +73,7 @@ const mock = () => {
       if (cmd === 'plugin:dialog|save') return 'C:\\Saved\\jobs.toml';
       if (cmd === 'export_jobs') return state.jobs.length;
       if (cmd === 'import_jobs') {
-        if (window.importFails) throw 'C:\\Picked\\jobs.toml is not a PassiveSync jobs file';
+        if (window.importFails) throw 'C:\\Picked\\jobs.toml is not a TwinKeep jobs file';
         state.jobs.push({ job: { ...state.jobs[0].job, name: 'Documents 2', enabled: false }, running: false, last: null, retry: null, folder: null });
         setTimeout(onChanged, 0);
         return { added: ['Documents 2'], renamed: [['Documents', 'Documents 2']], unchanged: 1 };
@@ -232,7 +232,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.evaluate(() => { window.importFails = true; });
     await page.click('#import-jobs');
     await page.waitForSelector('#banner-error:not([hidden])');
-    assert((await page.innerText('#banner-error')).includes('Could not import: C:\\Picked\\jobs.toml is not a PassiveSync jobs file'), 'a bad import file is explained');
+    assert((await page.innerText('#banner-error')).includes('Could not import: C:\\Picked\\jobs.toml is not a TwinKeep jobs file'), 'a bad import file is explained');
     await page.click('#banner-error'); await page.click('#banner-info');
     await button('Delete').click();
     await page.click('#confirm-ok');

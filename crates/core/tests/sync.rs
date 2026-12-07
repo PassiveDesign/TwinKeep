@@ -172,7 +172,7 @@ fn archive_keeps_overwritten_and_deleted_revisions() {
         assert_eq!(read(f.dst("doc.txt")), "v2 longer");
         assert!(!f.dst("old/gone.txt").exists());
         assert_eq!(
-            archived(&f.dst(".passivesync/archive")),
+            archived(&f.dst(".twinkeep/archive")),
             vec![
                 ("doc.txt".to_string(), "v1".to_string()),
                 ("old/gone.txt".to_string(), "bye".to_string()),
@@ -182,7 +182,7 @@ fn archive_keeps_overwritten_and_deleted_revisions() {
         // The archive is not treated as content: nothing more to do, and it
         // is not deleted for being absent from the source.
         assert_eq!(f.run().planned, vec![]);
-        assert_eq!(archived(&f.dst(".passivesync/archive")).len(), 2);
+        assert_eq!(archived(&f.dst(".twinkeep/archive")).len(), 2);
     }
 }
 
@@ -200,7 +200,7 @@ fn archive_can_live_in_its_own_folder() {
     write(f.src("doc.txt"), "v2", 2000);
     f.run();
     assert_eq!(archived(&archive), vec![("doc.txt".into(), "v1".into())]);
-    assert!(!f.dst(".passivesync").exists());
+    assert!(!f.dst(".twinkeep").exists());
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn old_archive_runs_are_pruned() {
         path: None,
         retention_days: Some(30),
     };
-    let archive = f.dst(".passivesync/archive");
+    let archive = f.dst(".twinkeep/archive");
     write(archive.join("20200101-000000/old.txt"), "ancient", 1000);
     write(archive.join("not-a-run/keep.txt"), "not ours", 1000);
     write(f.src("a.txt"), "one", 1000);
@@ -440,7 +440,7 @@ fn two_way_conflict_keeps_both_versions() {
     f.run();
     assert_eq!(read(f.dst("doc.txt")), "source edit, newer");
     assert_eq!(
-        archived(&f.dst(".passivesync/archive")),
+        archived(&f.dst(".twinkeep/archive")),
         vec![("doc.txt".to_string(), "destination edit".to_string())]
     );
 }
@@ -811,7 +811,7 @@ fn a_run_with_failures_walks_the_destination_next_time() {
 
 /// A file another program holds open for itself alone is copied through a
 /// shadow copy. This needs administrator rights, so it only insists on a
-/// result where `PASSIVESYNC_REQUIRE_VSS` says the rights are there.
+/// result where `TWINKEEP_REQUIRE_VSS` says the rights are there.
 #[cfg(windows)]
 #[test]
 fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
@@ -836,7 +836,7 @@ fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
 
     f.job.shadow_copy = true;
     let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
-    if std::env::var_os("PASSIVESYNC_REQUIRE_VSS").is_none() && !report.errors.is_empty() {
+    if std::env::var_os("TWINKEEP_REQUIRE_VSS").is_none() && !report.errors.is_empty() {
         let why = &report.errors[0].1;
         assert!(why.contains("shadow copy could not be used"), "{why}");
         eprintln!("skipping the rest: {why}");

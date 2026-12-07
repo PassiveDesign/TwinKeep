@@ -33,7 +33,7 @@ pub struct Import {
 /// The per-user config file every front end shares, so jobs added in one
 /// show up in the others.
 pub fn default_path() -> Result<PathBuf> {
-    Ok(directories::ProjectDirs::from("", "", "PassiveSync")
+    Ok(directories::ProjectDirs::from("", "", "TwinKeep")
         .context("cannot find a per-user config folder")?
         .config_dir()
         .join("config.toml"))
@@ -104,7 +104,7 @@ impl Config {
         let text =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let file: Config = toml::from_str(&text)
-            .with_context(|| format!("{} is not a PassiveSync jobs file", path.display()))?;
+            .with_context(|| format!("{} is not a TwinKeep jobs file", path.display()))?;
         file.validate()?;
 
         let mut import = Import::default();

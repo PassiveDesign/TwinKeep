@@ -137,8 +137,9 @@ pub struct ArchivePolicy {
     /// Keep the old revision of a file that is overwritten or deleted.
     #[serde(default)]
     pub enabled: bool,
-    /// Where revisions go. Defaults to `.passivesync/archive` inside the
-    /// folder the old revision came from.
+    /// Where revisions go. Defaults to `.twinkeep/archive` inside the
+    /// folder the old revision came from. A folder from the earlier name is
+    /// still used when only that one exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     /// Delete archived revisions older than this many days.
@@ -259,10 +260,24 @@ impl Job {
     }
 
     /// The archive folder for old revisions taken from under `root`.
+    ///
+    /// A folder from the earlier name is used when only that one exists, so
+    /// revisions already stored there keep being read and appended to in
+    /// place instead of being copied or deleted.
     pub fn archive_root(&self, root: &Path) -> PathBuf {
         match &self.archive.path {
             Some(path) => path.clone(),
-            None => root.join(crate::INTERNAL_DIR).join("archive"),
+            None => {
+                let current = root.join(crate::INTERNAL_DIR).join("archive");
+                if current.exists() {
+                    return current;
+                }
+                let earlier = root.join(crate::migrate::LEGACY_INTERNAL_DIR).join("archive");
+                if earlier.exists() {
+                    return earlier;
+                }
+                current
+            }
         }
     }
 }

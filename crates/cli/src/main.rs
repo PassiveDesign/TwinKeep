@@ -18,7 +18,7 @@ use twinkeep_core::{
 #[command(name = "twinkeep", version, about = "Sync files and folders")]
 struct Cli {
     /// Config file. Defaults to the per-user config folder.
-    #[arg(long, global = true, env = "PASSIVESYNC_CONFIG")]
+    #[arg(long, global = true, env = "TWINKEEP_CONFIG")]
     config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
@@ -114,7 +114,7 @@ struct AddJob {
     /// Keep old revisions of files that are overwritten or deleted.
     #[arg(long)]
     archive: bool,
-    /// Folder for old revisions. Defaults to .passivesync/archive in the
+    /// Folder for old revisions. Defaults to .twinkeep/archive in the
     /// folder the revision came from.
     #[arg(long, value_name = "FOLDER", requires = "archive")]
     archive_path: Option<PathBuf>,
@@ -188,7 +188,21 @@ fn main() {
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    let config_path = match cli.config {
+    // Bring the pre-rename storage over before anything reads or writes it.
+    if cli.config.is_none()
+        && std::env::var_os(twinkeep_core::migrate::LEGACY_CONFIG_ENV).is_none()
+    {
+        if let Some(report) = twinkeep_core::migrate::migrate_default_storage() {
+            log::info!("{}", report.summary);
+            for warning in &report.warnings {
+                log::warn!("{warning}");
+            }
+        }
+    }
+    let config_path = match cli
+        .config
+        .or_else(|| std::env::var_os(twinkeep_core::migrate::LEGACY_CONFIG_ENV).map(PathBuf::from))
+    {
         Some(path) => std::path::absolute(path)?,
         None => twinkeep_core::config::default_path()?,
     };

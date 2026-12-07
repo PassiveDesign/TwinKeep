@@ -40,6 +40,19 @@ pub fn apply_at_launch(handle: &AppHandle, enabled: bool) -> Result<(), String> 
     apply(handle, enabled)
 }
 
+/// Whether the app is running inside a Flatpak sandbox, where the start-up
+/// entry belongs to the desktop rather than to this program.
+#[cfg(target_os = "linux")]
+pub fn sandboxed() -> bool {
+    portal::sandboxed()
+}
+
+/// Whether the app is running inside a sandbox. Only Linux has one here.
+#[cfg(not(target_os = "linux"))]
+pub fn sandboxed() -> bool {
+    false
+}
+
 #[cfg(target_os = "linux")]
 mod portal {
     use std::collections::HashMap;
