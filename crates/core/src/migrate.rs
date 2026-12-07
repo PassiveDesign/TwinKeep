@@ -225,7 +225,7 @@ fn digest(path: &Path) -> Result<u64> {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use super::{MigrationReport, LEGACY_APP_NAME};
 
@@ -305,7 +305,21 @@ mod windows {
     const ENABLED: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
     fn has_value(root: &RegKey, path: &str, name: &str) -> bool {
-        root.open_subkey(path).ok().and_then(|key| key.get_raw_value(name).ok()).is_some()
+        match root.open_subkey(path) {
+            Ok(key) => key.get_raw_value(name).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// The old entry's approval state, or the enabled state when there is none.
+    fn approval_bytes(root: &RegKey) -> Vec<u8> {
+        let Ok(key) = root.open_subkey(APPROVED) else {
+            return ENABLED.to_vec();
+        };
+        match key.get_raw_value(LEGACY_APP_NAME) {
+            Ok(value) => value.bytes.to_vec(),
+            Err(_) => ENABLED.to_vec(),
+        }
     }
 
     fn remove_value(root: &RegKey, path: &str, name: &str) -> std::io::Result<()> {
@@ -326,33 +340,29 @@ mod windows {
         let (run, _) = root.create_subkey(RUN)?;
         run.set_value("TwinKeep", &command)?;
 
-        let approval = root
-            .open_subkey(APPROVED)
-            .ok()
-            .and_then(|key| key.get_raw_value(LEGACY_APP_NAME).ok())
-            .map(|value| value.bytes)
-            .unwrap_or_else(|| ENABLED.to_vec());
+        let approval = approval_bytes(root);
         let (approved, _) = root.create_subkey(APPROVED)?;
         approved.set_raw_value(
             "TwinKeep",
             &RegValue {
-                bytes: approval.clone(),
+                bytes: approval.clone().into(),
                 vtype: REG_BINARY,
             },
         )?;
 
-        let run_ok = root
-            .open_subkey(RUN)
-            .and_then(|key| key.get_value::<String, _>("TwinKeep"))
-            .is_ok_and(|value| value == command);
-        let approved_ok = root
-            .open_subkey(APPROVED)
-            .and_then(|key| key.get_raw_value("TwinKeep"))
-            .is_ok_and(|value| value.bytes == approval);
+        let run_ok = match root.open_subkey(RUN) {
+            Ok(key) => key.get_value::<String, _>("TwinKeep").is_ok_and(|value| value == command),
+            Err(_) => false,
+        };
+        let approved_ok = match root.open_subkey(APPROVED) {
+            Ok(key) => match key.get_raw_value("TwinKeep") {
+                Ok(value) => value.bytes.to_vec() == approval,
+                Err(_) => false,
+            },
+            Err(_) => false,
+        };
         if !run_ok || !approved_ok {
-            return Err(std::io::Error::other(
-                "the new start-up entry did not read back",
-            ));
+            return Err(std::io::Error::other("the new start-up entry did not read back"));
         }
         Ok(())
     }
@@ -453,9 +463,7 @@ mod macos {
         fs::write(path, body)?;
         let written = fs::read_to_string(path)?;
         if !written.contains("<string>TwinKeep</string>") || !written.contains(&program) {
-            return Err(std::io::Error::other(
-                "the new start-up entry did not read back",
-            ));
+            return Err(std::io::Error::other("the new start-up entry did not read back"));
         }
         Ok(())
     }
