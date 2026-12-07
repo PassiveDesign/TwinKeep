@@ -255,9 +255,7 @@ mod linux {
         let mut warnings = Vec::new();
         let mut summary = String::new();
         if open_at_startup {
-            let Some(new) = entry_path("TwinKeep") else {
-                return None;
-            };
+            let new = entry_path("TwinKeep")?;
             let exe = match std::env::current_exe() {
                 Ok(exe) => exe,
                 Err(error) => {
@@ -503,9 +501,7 @@ mod macos {
         let mut warnings = Vec::new();
         let mut summary = String::new();
         if open_at_startup {
-            let Some(new) = entry_path("TwinKeep") else {
-                return None;
-            };
+            let new = entry_path("TwinKeep")?;
             let exe = match std::env::current_exe() {
                 Ok(exe) => exe,
                 Err(error) => {

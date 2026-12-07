@@ -30,12 +30,13 @@ fn job(name: &str, root: &Path) -> Job {
 }
 
 /// Writes the three things a store holds: the config (with one job), a state
-/// file and a log file.
+/// file and a log file. The job's own folders hang off a fixed base, not off
+/// `root`, so two seeds produce byte-identical configs.
 fn seed(root: &Path, job_name: &str) {
     fs::create_dir_all(root.join("state")).unwrap();
     fs::create_dir_all(root.join("logs")).unwrap();
     let config = Config {
-        jobs: vec![job(job_name, root)],
+        jobs: vec![job(job_name, Path::new("data"))],
         ..Default::default()
     };
     config.save(&root.join("config.toml")).unwrap();
