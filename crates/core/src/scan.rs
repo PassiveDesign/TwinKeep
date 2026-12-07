@@ -62,7 +62,9 @@ pub fn is_internal(rel: &Path) -> bool {
             return true;
         }
     }
-    rel.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(crate::TEMP_SUFFIX))
+    rel.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(crate::TEMP_SUFFIX))
 }
 
 /// What a job syncs: everything under its folders except what `exclude`

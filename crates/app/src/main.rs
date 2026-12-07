@@ -17,6 +17,11 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+use serde::Serialize;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
 use twinkeep_core::catalogue::{self, Catalogue, FileRow, Summary};
 use twinkeep_core::config::Import;
 use twinkeep_core::joblog::{self, Entry};
@@ -28,11 +33,6 @@ use twinkeep_core::{
     config, engine, run_job, run_job_with, Config, Job, Progress, Report, RunOptions, Settings,
     Theme, Trigger,
 };
-use serde::Serialize;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
-use tauri_plugin_autostart::MacosLauncher;
 
 /// Passed when the app is opened at sign-in, so it starts in the tray
 /// without putting its window in the way.

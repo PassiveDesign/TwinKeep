@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::Path;
 
+use tempfile::TempDir;
 use twinkeep_core::catalogue;
 use twinkeep_core::{ArchivePolicy, CopyMode, Job, SnapshotPolicy, SyncMode, Trigger};
-use tempfile::TempDir;
 
 fn job(root: &Path) -> Job {
     Job {

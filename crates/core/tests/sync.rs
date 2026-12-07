@@ -4,10 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use filetime::FileTime;
+use tempfile::TempDir;
 use twinkeep_core::{
     run_job, ArchivePolicy, CopyMode, Job, Report, RunOptions, SnapshotPolicy, SyncMode, Trigger,
 };
-use tempfile::TempDir;
 
 struct Fixture {
     _tmp: TempDir,
@@ -852,8 +852,8 @@ fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
 
 #[test]
 fn a_run_reports_its_progress() {
-    use twinkeep_core::{run_job_with, Phase, Progress};
     use std::cell::RefCell;
+    use twinkeep_core::{run_job_with, Phase, Progress};
 
     let f = Fixture::new(SyncMode::OneWay);
     // Large enough to be copied in pieces, so progress moves within the file.

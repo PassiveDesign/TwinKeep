@@ -24,8 +24,7 @@ pub fn apply(handle: &AppHandle, enabled: bool) -> Result<(), String> {
     } else {
         Ok(())
     };
-    result
-        .map_err(|error| format!("Could not change whether TwinKeep opens at start-up: {error}"))
+    result.map_err(|error| format!("Could not change whether TwinKeep opens at start-up: {error}"))
 }
 
 /// Puts the start-up entry in step with the preference when the app opens,
@@ -76,11 +75,9 @@ mod portal {
             format!("Could not change whether TwinKeep opens at start-up: {error}")
         })?;
         if autostart && !granted {
-            return Err(
-                "The desktop did not allow TwinKeep to open at start-up. \
+            return Err("The desktop did not allow TwinKeep to open at start-up. \
                         It can be allowed again in the system settings for apps."
-                    .into(),
-            );
+                .into());
         }
         Ok(())
     }

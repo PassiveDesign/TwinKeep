@@ -272,7 +272,9 @@ impl Job {
                 if current.exists() {
                     return current;
                 }
-                let earlier = root.join(crate::migrate::LEGACY_INTERNAL_DIR).join("archive");
+                let earlier = root
+                    .join(crate::migrate::LEGACY_INTERNAL_DIR)
+                    .join("archive");
                 if earlier.exists() {
                     return earlier;
                 }

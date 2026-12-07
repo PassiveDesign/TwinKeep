@@ -189,8 +189,7 @@ fn main() {
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
     // Bring the pre-rename storage over before anything reads or writes it.
-    if cli.config.is_none()
-        && std::env::var_os(twinkeep_core::migrate::LEGACY_CONFIG_ENV).is_none()
+    if cli.config.is_none() && std::env::var_os(twinkeep_core::migrate::LEGACY_CONFIG_ENV).is_none()
     {
         if let Some(report) = twinkeep_core::migrate::migrate_default_storage() {
             log::info!("{}", report.summary);

@@ -48,7 +48,9 @@ pub fn migrate_default_storage() -> Option<MigrationReport> {
     let legacy_root = directories::ProjectDirs::from("", "", LEGACY_APP_NAME)?
         .config_dir()
         .to_path_buf();
-    let new_root = directories::ProjectDirs::from("", "", "TwinKeep")?.config_dir().to_path_buf();
+    let new_root = directories::ProjectDirs::from("", "", "TwinKeep")?
+        .config_dir()
+        .to_path_buf();
     if !legacy_root.exists() {
         return None;
     }
@@ -131,7 +133,8 @@ pub fn migrate_storage(legacy_root: &Path, new_root: &Path) -> Result<StorageMov
         if target.exists() {
             // A run that stopped part-way may have copied this file already.
             if same_bytes(&source, &target)? {
-                fs::remove_file(&source).with_context(|| format!("removing {}", source.display()))?;
+                fs::remove_file(&source)
+                    .with_context(|| format!("removing {}", source.display()))?;
                 moved.files += 1;
             } else {
                 // Never overwrite: both copies stay and the user is told.
@@ -197,7 +200,9 @@ pub fn migrate_autostart(open_at_startup: bool, in_sandbox: bool) -> Option<Migr
 
 /// Whether two files hold the same bytes.
 fn same_bytes(left: &Path, right: &Path) -> Result<bool> {
-    let left_len = fs::metadata(left).with_context(|| format!("reading {}", left.display()))?.len();
+    let left_len = fs::metadata(left)
+        .with_context(|| format!("reading {}", left.display()))?
+        .len();
     let right_len = fs::metadata(right)
         .with_context(|| format!("reading {}", right.display()))?
         .len();
@@ -213,7 +218,9 @@ fn digest(path: &Path) -> Result<u64> {
     let mut hasher = DefaultHasher::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = file.read(&mut buffer).with_context(|| format!("reading {}", path.display()))?;
+        let read = file
+            .read(&mut buffer)
+            .with_context(|| format!("reading {}", path.display()))?;
         if read == 0 {
             break;
         }
@@ -232,7 +239,12 @@ mod linux {
     /// Mirrors the start-up folder the autostart plugin writes to.
     fn entry_path(app_name: &str) -> Option<PathBuf> {
         let home = directories::BaseDirs::new()?;
-        Some(home.home_dir().join(".config").join("autostart").join(format!("{app_name}.desktop")))
+        Some(
+            home.home_dir()
+                .join(".config")
+                .join("autostart")
+                .join(format!("{app_name}.desktop")),
+        )
     }
 
     pub(super) fn migrate(open_at_startup: bool) -> Option<MigrationReport> {
@@ -351,7 +363,9 @@ mod windows {
         )?;
 
         let run_ok = match root.open_subkey(RUN) {
-            Ok(key) => key.get_value::<String, _>("TwinKeep").is_ok_and(|value| value == command),
+            Ok(key) => key
+                .get_value::<String, _>("TwinKeep")
+                .is_ok_and(|value| value == command),
             Err(_) => false,
         };
         let approved_ok = match root.open_subkey(APPROVED) {
@@ -362,7 +376,9 @@ mod windows {
             Err(_) => false,
         };
         if !run_ok || !approved_ok {
-            return Err(std::io::Error::other("the new start-up entry did not read back"));
+            return Err(std::io::Error::other(
+                "the new start-up entry did not read back",
+            ));
         }
         Ok(())
     }
@@ -398,7 +414,9 @@ mod windows {
                 warnings.push(format!("could not remove the old start-up entry: {error}"));
             }
             if let Err(error) = remove_value(&current, APPROVED, LEGACY_APP_NAME) {
-                warnings.push(format!("could not remove the old start-up approval: {error}"));
+                warnings.push(format!(
+                    "could not remove the old start-up approval: {error}"
+                ));
             }
         }
         if machine_entry {
@@ -427,11 +445,18 @@ mod macos {
     /// Mirrors the LaunchAgents folder the autostart plugin writes to.
     fn entry_path(app_name: &str) -> Option<PathBuf> {
         let home = directories::BaseDirs::new()?;
-        Some(home.home_dir().join("Library").join("LaunchAgents").join(format!("{app_name}.plist")))
+        Some(
+            home.home_dir()
+                .join("Library")
+                .join("LaunchAgents")
+                .join(format!("{app_name}.plist")),
+        )
     }
 
     fn escape(text: &str) -> String {
-        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
     }
 
     /// Writes the launch agent in the shape the plugin writes, then checks it
@@ -463,7 +488,9 @@ mod macos {
         fs::write(path, body)?;
         let written = fs::read_to_string(path)?;
         if !written.contains("<string>TwinKeep</string>") || !written.contains(&program) {
-            return Err(std::io::Error::other("the new start-up entry did not read back"));
+            return Err(std::io::Error::other(
+                "the new start-up entry did not read back",
+            ));
         }
         Ok(())
     }
