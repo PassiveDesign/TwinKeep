@@ -30,13 +30,13 @@ fn job(name: &str, root: &Path) -> Job {
 }
 
 /// Writes the three things a store holds: the config (with one job), a state
-/// file and a log file. The job's own folders hang off a fixed base, not off
-/// `root`, so two seeds produce byte-identical configs.
-fn seed(root: &Path, job_name: &str) {
+/// file and a log file. The job's own folders hang off `base`, not off `root`,
+/// so two seeds can produce byte-identical configs.
+fn seed(root: &Path, job_name: &str, base: &Path) {
     fs::create_dir_all(root.join("state")).unwrap();
     fs::create_dir_all(root.join("logs")).unwrap();
     let config = Config {
-        jobs: vec![job(job_name, Path::new("data"))],
+        jobs: vec![job(job_name, base)],
         ..Default::default()
     };
     config.save(&root.join("config.toml")).unwrap();
@@ -54,7 +54,7 @@ fn roots() -> (TempDir, PathBuf, PathBuf) {
 #[test]
 fn moves_the_legacy_layout_so_jobs_load_from_the_new_location() {
     let (_tmp, old, new) = roots();
-    seed(&old, "Documents");
+    seed(&old, "Documents", &old);
 
     let moved = migrate::migrate_storage(&old, &new).unwrap();
 
@@ -72,9 +72,10 @@ fn moves_the_legacy_layout_so_jobs_load_from_the_new_location() {
 
 #[test]
 fn is_a_no_op_when_the_new_location_already_has_data() {
-    let (_tmp, old, new) = roots();
-    seed(&old, "Documents");
-    seed(&new, "Documents");
+    let (tmp, old, new) = roots();
+    // The same base both times, so the two configs are byte-identical.
+    seed(&old, "Documents", tmp.path());
+    seed(&new, "Documents", tmp.path());
     let before = fs::read(new.join("config.toml")).unwrap();
 
     let moved = migrate::migrate_storage(&old, &new).unwrap();
@@ -96,7 +97,7 @@ fn is_a_no_op_when_the_new_location_already_has_data() {
 #[test]
 fn a_partial_move_resumes_without_losing_or_overwriting() {
     let (_tmp, old, new) = roots();
-    seed(&old, "Documents");
+    seed(&old, "Documents", &old);
     // A run that stopped part-way had copied one file already.
     fs::create_dir_all(new.join("state")).unwrap();
     fs::write(new.join("state/documents.json"), "{}").unwrap();
@@ -118,7 +119,7 @@ fn a_partial_move_resumes_without_losing_or_overwriting() {
 #[test]
 fn a_conflicting_file_is_never_overwritten() {
     let (tmp, old, new) = roots();
-    seed(&old, "Documents");
+    seed(&old, "Documents", &old);
     // The new location holds a different config already.
     fs::create_dir_all(&new).unwrap();
     let other = Config {
