@@ -1,4 +1,4 @@
-//! `passivesync`: manage jobs, run one now, or keep them all running.
+//! `twinkeep`: manage jobs, run one now, or keep them all running.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use passivesync_core::catalogue;
-use passivesync_core::runner::Event;
-use passivesync_core::{
+use twinkeep_core::catalogue;
+use twinkeep_core::runner::Event;
+use twinkeep_core::{
     joblog, run_job, runner, snapshot, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions,
     SnapshotPolicy, SyncMode, Trigger,
 };
 
 #[derive(Parser)]
-#[command(name = "passivesync", version, about = "Sync files and folders")]
+#[command(name = "twinkeep", version, about = "Sync files and folders")]
 struct Cli {
     /// Config file. Defaults to the per-user config folder.
     #[arg(long, global = true, env = "PASSIVESYNC_CONFIG")]
@@ -190,12 +190,12 @@ fn real_main() -> Result<()> {
     let cli = Cli::parse();
     let config_path = match cli.config {
         Some(path) => std::path::absolute(path)?,
-        None => passivesync_core::config::default_path()?,
+        None => twinkeep_core::config::default_path()?,
     };
-    let state_dir = passivesync_core::config::state_dir(&config_path);
+    let state_dir = twinkeep_core::config::state_dir(&config_path);
     let log_dir = joblog::log_dir(&config_path);
     let mut config = Config::load(&config_path)?;
-    passivesync_core::engine::configure(&config.settings);
+    twinkeep_core::engine::configure(&config.settings);
     let find = |config: &Config, name: &str| -> Result<Job> {
         config
             .job(name)
@@ -209,14 +209,14 @@ fn real_main() -> Result<()> {
                 bail!("a job named \"{}\" already exists", add.name);
             }
             let job = add.into_job()?;
-            passivesync_core::engine::check_two_way_setup(&job, &state_dir)?;
+            twinkeep_core::engine::check_two_way_setup(&job, &state_dir)?;
             config.jobs.push(job);
             config.save(&config_path)?;
             println!("Job added to {}", config_path.display());
         }
         Command::Job(JobCommand::List) => {
             if config.jobs.is_empty() {
-                println!("No jobs yet. Add one with: passivesync job add --help");
+                println!("No jobs yet. Add one with: twinkeep job add --help");
             }
             for job in &config.jobs {
                 println!(
@@ -274,7 +274,7 @@ fn real_main() -> Result<()> {
             config.jobs.retain(|j| j.name != job.name);
             config.save(&config_path)?;
             // A later job of the same name must not inherit this one's memory.
-            let state = passivesync_core::state::State::file(&state_dir, &job.name);
+            let state = twinkeep_core::state::State::file(&state_dir, &job.name);
             if let Err(e) = std::fs::remove_file(&state) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Err(e).with_context(|| format!("removing {}", state.display()));
@@ -372,7 +372,7 @@ fn real_main() -> Result<()> {
             let job = find(&config, &name)?;
             if let Some(query) = search {
                 let cat = catalogue::load(&state_dir, &job.name).ok_or_else(|| {
-                    anyhow!("no catalogue yet; run `passivesync catalogue \"{name}\"` first")
+                    anyhow!("no catalogue yet; run `twinkeep catalogue \"{name}\"` first")
                 })?;
                 let (rows, found) = cat.search(&query, 200);
                 for row in &rows {

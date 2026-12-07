@@ -1,7 +1,7 @@
 //! Forecasts of when a job runs next, as the desktop timeline draws them.
 
 use chrono::{Local, TimeDelta, TimeZone};
-use passivesync_core::Trigger;
+use twinkeep_core::Trigger;
 
 fn at(h: u32, m: u32) -> chrono::DateTime<Local> {
     Local.with_ymd_and_hms(2026, 11, 20, h, m, 0).unwrap()

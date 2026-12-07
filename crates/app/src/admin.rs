@@ -10,7 +10,7 @@ pub const RELAUNCHED_FLAG: &str = "--relaunched";
 
 /// Whether this process has administrator rights.
 pub fn is_elevated() -> bool {
-    passivesync_core::platform::is_elevated()
+    twinkeep_core::platform::is_elevated()
 }
 
 /// Starts a second copy of the app with administrator rights. Windows asks

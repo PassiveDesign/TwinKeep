@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use passivesync_core::{Colourway, Config, CopyMode, Settings, SyncMode, Theme, Trigger};
+use twinkeep_core::{Colourway, Config, CopyMode, Settings, SyncMode, Theme, Trigger};
 
 fn abs(rel: &str) -> String {
     // Absolute on every platform, and safe inside a TOML basic string.

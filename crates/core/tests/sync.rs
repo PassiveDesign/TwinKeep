@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use filetime::FileTime;
-use passivesync_core::{
+use twinkeep_core::{
     run_job, ArchivePolicy, CopyMode, Job, Report, RunOptions, SnapshotPolicy, SyncMode, Trigger,
 };
 use tempfile::TempDir;
@@ -224,7 +224,7 @@ fn old_archive_runs_are_pruned() {
 fn delta_rewrites_only_changed_blocks() {
     let mut f = Fixture::new(SyncMode::OneWay);
     f.job.copy = CopyMode::Delta;
-    let block = passivesync_core::exec::DELTA_BLOCK;
+    let block = twinkeep_core::exec::DELTA_BLOCK;
     let mut data: Vec<u8> = (0..block * 8 + 1234).map(|i| (i % 251) as u8).collect();
     write(f.src("big.bin"), &data, 1000);
     let first = f.run();
@@ -465,7 +465,7 @@ fn a_new_two_way_job_refuses_to_start_when_both_folders_have_files() {
         !f.src("b.txt").exists() && !f.dst("a.txt").exists(),
         "nothing copied"
     );
-    assert!(!passivesync_core::state::State::file(&f.state, &f.job.name).exists());
+    assert!(!twinkeep_core::state::State::file(&f.state, &f.job.name).exists());
 
     // Emptying one side lets it start.
     fs::remove_file(f.dst("b.txt")).unwrap();
@@ -514,7 +514,7 @@ fn a_two_way_record_from_before_folders_were_kept_is_still_trusted() {
     let f = Fixture::new(SyncMode::TwoWay);
     write(f.src("a.txt"), "a", 1000);
     f.run();
-    let file = passivesync_core::state::State::file(&f.state, &f.job.name);
+    let file = twinkeep_core::state::State::file(&f.state, &f.job.name);
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert!(record.as_object_mut().unwrap().remove("folders").is_some());
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -535,7 +535,7 @@ fn a_one_way_job_switched_to_two_way_changes_over() {
 
     // Switched over, after changes on both sides since that run.
     f.job.mode = SyncMode::TwoWay;
-    let setup = passivesync_core::engine::check_two_way_setup(&f.job, &f.state);
+    let setup = twinkeep_core::engine::check_two_way_setup(&f.job, &f.state);
     assert!(setup.is_ok(), "{setup:?}");
     write(f.dst("edited.txt"), "edited in destination", 2000);
     fs::remove_file(f.src("gone.txt")).unwrap();
@@ -572,13 +572,13 @@ fn a_one_way_job_that_never_ran_cannot_switch_with_both_folders_full() {
     write(f.src("a.txt"), "a", 1000);
     write(f.dst("b.txt"), "b", 1000);
     f.job.mode = SyncMode::TwoWay;
-    assert!(passivesync_core::engine::check_two_way_setup(&f.job, &f.state).is_err());
+    assert!(twinkeep_core::engine::check_two_way_setup(&f.job, &f.state).is_err());
     assert!(run_job(&f.job, &f.state, RunOptions::default()).is_err());
 }
 
 #[test]
 fn two_way_setup_needs_one_empty_folder() {
-    use passivesync_core::engine::check_two_way_setup;
+    use twinkeep_core::engine::check_two_way_setup;
     let mut f = Fixture::new(SyncMode::TwoWay);
     assert!(check_two_way_setup(&f.job, &f.state).is_ok(), "both empty");
     write(f.src("a.txt"), "a", 1000);
@@ -755,7 +755,7 @@ fn snapshot_is_dropped_when_the_top_of_the_destination_changed() {
 #[test]
 fn snapshot_is_not_trusted_when_stale_or_made_for_other_settings() {
     let mut f = snapshot_fixture();
-    let file = passivesync_core::snapshot::file(&f.state, &f.job.name);
+    let file = twinkeep_core::snapshot::file(&f.state, &f.job.name);
     assert!(f.run().used_snapshot);
 
     // Older than the job allows.
@@ -852,7 +852,7 @@ fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
 
 #[test]
 fn a_run_reports_its_progress() {
-    use passivesync_core::{run_job_with, Phase, Progress};
+    use twinkeep_core::{run_job_with, Phase, Progress};
     use std::cell::RefCell;
 
     let f = Fixture::new(SyncMode::OneWay);
@@ -898,7 +898,7 @@ fn a_run_reports_its_progress() {
 
 #[test]
 fn a_run_is_broken_down_by_subfolder() {
-    use passivesync_core::joblog::Entry;
+    use twinkeep_core::joblog::Entry;
 
     let f = Fixture::new(SyncMode::OneWay);
     write(f.src("top.txt"), "t", 1_000);

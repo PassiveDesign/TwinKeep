@@ -2808,7 +2808,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "passivesync"
+name = "twinkeep"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -2816,19 +2816,19 @@ dependencies = [
  "ctrlc",
  "env_logger",
  "log",
- "passivesync-core",
+ "twinkeep-core",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
-name = "passivesync-app"
+name = "twinkeep-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
  "log",
- "passivesync-core",
+ "twinkeep-core",
  "serde",
  "serde_json",
  "tauri",
@@ -2841,7 +2841,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "passivesync-core"
+name = "twinkeep-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",

@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use passivesync_core::runner::{run_all_with, Backoff, Event};
-use passivesync_core::{ArchivePolicy, Config, CopyMode, Job, SyncMode, Trigger};
+use twinkeep_core::runner::{run_all_with, Backoff, Event};
+use twinkeep_core::{ArchivePolicy, Config, CopyMode, Job, SyncMode, Trigger};
 
 /// What the runner reported, in order.
 #[derive(Debug, Clone, PartialEq)]

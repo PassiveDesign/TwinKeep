@@ -1,6 +1,6 @@
 [package]
-name = "passivesync-core"
-description = "Sync engine for PassiveSync: jobs, planning, copying, archiving, triggers"
+name = "twinkeep-core"
+description = "Sync engine for TwinKeep: jobs, planning, copying, archiving, triggers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

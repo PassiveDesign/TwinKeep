@@ -1,4 +1,4 @@
-//! PassiveSync core: the sync engine behind every front end.
+//! TwinKeep core: the sync engine behind every front end.
 //!
 //! The flow for one run of a job is `scan` both folders, `plan` the actions
 //! needed, then `exec` them. `engine::run_job` ties those together, and

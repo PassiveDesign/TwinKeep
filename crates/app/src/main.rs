@@ -1,4 +1,4 @@
-//! PassiveSync desktop app: a window and tray icon over `passivesync-core`.
+//! TwinKeep desktop app: a window and tray icon over `twinkeep-core`.
 //!
 //! The window is the web page in `ui/`. It calls the commands below and
 //! redraws when it hears a `changed` event. Jobs with a trigger run in the
@@ -17,14 +17,14 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
-use passivesync_core::catalogue::{self, Catalogue, FileRow, Summary};
-use passivesync_core::config::Import;
-use passivesync_core::joblog::{self, Entry};
-use passivesync_core::runner::{self, Event};
-use passivesync_core::scan::{self, FolderStats};
-use passivesync_core::snapshot;
-use passivesync_core::state::State;
-use passivesync_core::{
+use twinkeep_core::catalogue::{self, Catalogue, FileRow, Summary};
+use twinkeep_core::config::Import;
+use twinkeep_core::joblog::{self, Entry};
+use twinkeep_core::runner::{self, Event};
+use twinkeep_core::scan::{self, FolderStats};
+use twinkeep_core::snapshot;
+use twinkeep_core::state::State;
+use twinkeep_core::{
     config, engine, run_job, run_job_with, Config, Job, Progress, Report, RunOptions, Settings,
     Theme, Trigger,
 };
