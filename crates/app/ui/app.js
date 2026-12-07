@@ -1,4 +1,4 @@
-// The PassiveSync window. It holds no state of its own beyond what is on
+// The TwinKeep window. It holds no state of its own beyond what is on
 // screen: it asks the app for a snapshot, draws it, and asks again whenever
 // the app says something changed.
 //
@@ -879,10 +879,10 @@ function renderPrefs() {
   $("p-admin-section").hidden = !windows;
   $("p-admin-state").textContent = snapshot.elevated
     ? settings.run_as_admin
-      ? "PassiveSync is running as administrator."
-      : "PassiveSync is running as administrator now. It will start normally next time."
+      ? "TwinKeep is running as administrator."
+      : "TwinKeep is running as administrator now. It will start normally next time."
     : settings.run_as_admin
-      ? "PassiveSync is not running as administrator yet."
+      ? "TwinKeep is not running as administrator yet."
       : "";
   $("p-admin-restart").hidden = !(windows && settings.run_as_admin && !snapshot.elevated);
 }
@@ -1213,13 +1213,13 @@ function showInfo(message) {
 }
 $("banner-info").addEventListener("click", () => ($("banner-info").hidden = true));
 
-const jobsFile = [{ name: "PassiveSync jobs", extensions: ["toml"] }];
+const jobsFile = [{ name: "TwinKeep jobs", extensions: ["toml"] }];
 
 $("export-jobs").addEventListener("click", async () => {
   if (snapshot.jobs.length === 0) return showInfo("There are no jobs to export yet.");
   try {
     const path = await invoke("plugin:dialog|save", {
-      options: { title: "Export jobs", defaultPath: "passivesync-jobs.toml", filters: jobsFile },
+      options: { title: "Export jobs", defaultPath: "twinkeep-jobs.toml", filters: jobsFile },
     });
     if (!path) return;
     const count = await invoke("export_jobs", { path });

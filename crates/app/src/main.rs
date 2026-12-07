@@ -922,13 +922,13 @@ fn show_window(handle: &AppHandle) {
 }
 
 fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(handle, "open", "Open PassiveSync", true, None::<&str>)?;
+    let open = MenuItem::with_id(handle, "open", "Open TwinKeep", true, None::<&str>)?;
     let pause =
         CheckMenuItem::with_id(handle, "pause", "Pause syncing", true, false, None::<&str>)?;
     let quit = MenuItem::with_id(handle, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(handle, &[&open, &pause, &quit])?;
     let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("PassiveSync")
+        .tooltip("TwinKeep")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|handle, event| match event.id().as_ref() {
@@ -963,7 +963,7 @@ fn main() {
         .map(PathBuf::from)
         .map(|path| std::path::absolute(&path).unwrap_or(path))
         .or_else(|| config::default_path().ok())
-        .unwrap_or_else(|| PathBuf::from("passivesync-config.toml"));
+        .unwrap_or_else(|| PathBuf::from("twinkeep-config.toml"));
     let mut inner = Inner::default();
     match Config::load(&config_path) {
         Ok(config) => {
@@ -1091,7 +1091,7 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("starting PassiveSync");
+        .expect("starting TwinKeep");
 }
 
 struct HasTray(bool);

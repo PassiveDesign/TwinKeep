@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PassiveSync</title>
+<title>TwinKeep</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
-  <div class="logo" aria-label="PassiveSync">passive<span>sync</span></div>
+  <div class="logo" aria-label="TwinKeep">twin<span>keep</span></div>
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-jobs" aria-selected="true" aria-controls="view-jobs">Jobs</button>
     <button role="tab" id="tab-activity" aria-selected="false" aria-controls="view-activity">Activity</button>
@@ -130,7 +130,7 @@
 
     <h3 class="cap">Start-up</h3>
     <section class="pref">
-      <div class="pref-text"><label for="p-startup"><b>Open PassiveSync at start-up</b></label><small>Starts when you sign in to the computer, hidden in the system tray, so real-time and scheduled jobs run without you opening it.</small></div>
+      <div class="pref-text"><label for="p-startup"><b>Open TwinKeep at start-up</b></label><small>Starts when you sign in to the computer, hidden in the system tray, so real-time and scheduled jobs run without you opening it.</small></div>
       <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-startup"></div>
     </section>
 
@@ -147,11 +147,11 @@
     <!-- Windows only: hidden elsewhere. -->
     <h3 class="cap" id="p-windows-head" hidden>Windows</h3>
     <section class="pref" id="p-wake-section" hidden>
-      <div class="pref-text"><label for="p-wake"><b>Wake the computer for scheduled jobs</b></label><small>Wakes the computer from sleep a minute before a job set to a daily time or custom schedule, and keeps it awake until the job ends. PassiveSync must be left running, and Windows must allow wake timers in its power settings. It cannot start a computer that is shut down.</small></div>
+      <div class="pref-text"><label for="p-wake"><b>Wake the computer for scheduled jobs</b></label><small>Wakes the computer from sleep a minute before a job set to a daily time or custom schedule, and keeps it awake until the job ends. TwinKeep must be left running, and Windows must allow wake timers in its power settings. It cannot start a computer that is shut down.</small></div>
       <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-wake"></div>
     </section>
     <section class="pref" id="p-admin-section" hidden>
-      <div class="pref-text"><label for="p-admin"><b>Run as administrator</b></label><small>Starts PassiveSync with administrator rights so jobs can reach files a normal account is denied. Windows asks for permission each time the app starts. Drive letters mapped to network shares may not be visible to an administrator, so use \\server\share paths for those.</small></div>
+      <div class="pref-text"><label for="p-admin"><b>Run as administrator</b></label><small>Starts TwinKeep with administrator rights so jobs can reach files a normal account is denied. Windows asks for permission each time the app starts. Drive letters mapped to network shares may not be visible to an administrator, so use \\server\share paths for those.</small></div>
       <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-admin"></div>
       <div class="pref-state"><p id="p-admin-state" class="muted"></p><button type="button" id="p-admin-restart" hidden>Restart as administrator now</button></div>
     </section>

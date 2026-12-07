@@ -1,7 +1,7 @@
 {
   "bundle": {
     "resources": {
-      "../../target/release/passivesync.exe": "passivesync.exe"
+      "../../target/release/twinkeep.exe": "twinkeep.exe"
     }
   }
 }

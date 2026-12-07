@@ -1,4 +1,4 @@
-//! "Open PassiveSync at start-up": an entry the desktop reads when the user
+//! "Open TwinKeep at start-up": an entry the desktop reads when the user
 //! signs in.
 //!
 //! Normally the autostart plugin writes that entry. Inside a Flatpak sandbox
@@ -25,7 +25,7 @@ pub fn apply(handle: &AppHandle, enabled: bool) -> Result<(), String> {
         Ok(())
     };
     result
-        .map_err(|error| format!("Could not change whether PassiveSync opens at start-up: {error}"))
+        .map_err(|error| format!("Could not change whether TwinKeep opens at start-up: {error}"))
 }
 
 /// Puts the start-up entry in step with the preference when the app opens,
@@ -60,11 +60,11 @@ mod portal {
     /// answer, which can come after the desktop has asked the user.
     pub fn request(autostart: bool) -> Result<(), String> {
         let granted = request_background(autostart).map_err(|error| {
-            format!("Could not change whether PassiveSync opens at start-up: {error}")
+            format!("Could not change whether TwinKeep opens at start-up: {error}")
         })?;
         if autostart && !granted {
             return Err(
-                "The desktop did not allow PassiveSync to open at start-up. \
+                "The desktop did not allow TwinKeep to open at start-up. \
                         It can be allowed again in the system settings for apps."
                     .into(),
             );
@@ -85,7 +85,7 @@ mod portal {
             .trim_start_matches(':')
             .replace('.', "_");
         let token = format!(
-            "passivesync_{}_{}",
+            "twinkeep_{}_{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
@@ -109,7 +109,7 @@ mod portal {
         )
         .map_err(fail)?;
         let commandline = vec![
-            "passivesync-desktop".to_string(),
+            "twinkeep-desktop".to_string(),
             crate::MINIMIZED_FLAG.to_string(),
         ];
         let mut options: HashMap<&str, Value> = HashMap::new();

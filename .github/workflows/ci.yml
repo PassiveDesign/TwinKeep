@@ -61,13 +61,13 @@ jobs:
         env:
           # Link the C runtime in, so the exe runs on a machine with nothing installed.
           RUSTFLAGS: -C target-feature=+crt-static
-      - run: target/release/passivesync.exe --version
+      - run: target/release/twinkeep.exe --version
       - uses: actions/upload-artifact@v4
         with:
-          name: passivesync-windows-x64
+          name: twinkeep-windows-x64
           path: |
-            target/release/passivesync.exe
-            target/release/passivesync-desktop.exe
+            target/release/twinkeep.exe
+            target/release/twinkeep-desktop.exe
           if-no-files-found: error
       # The installer: the desktop app, with the command line tool beside it.
       - uses: actions/setup-node@v4
@@ -79,6 +79,6 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
       - uses: actions/upload-artifact@v4
         with:
-          name: passivesync-windows-installer
+          name: twinkeep-windows-installer
           path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error

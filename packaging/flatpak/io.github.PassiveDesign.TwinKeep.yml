@@ -1,10 +1,10 @@
-app-id: io.github.PassiveDesign.PassiveSync
+app-id: io.github.PassiveDesign.TwinKeep
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-command: passivesync-desktop
+command: twinkeep-desktop
 
 finish-args:
   # A window, drawn by WebKitGTK.
@@ -28,26 +28,26 @@ finish-args:
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
-    CARGO_HOME: /run/build/passivesync/cargo
+    CARGO_HOME: /run/build/twinkeep/cargo
     # The window's app id has to match the .desktop file and icon name, and
     # the Windows installer keeps its own identifier, so only this build
     # changes it.
-    TAURI_CONFIG: '{"identifier":"io.github.PassiveDesign.PassiveSync"}'
+    TAURI_CONFIG: '{"identifier":"io.github.PassiveDesign.TwinKeep"}'
 
 modules:
   # The tray icon library the desktop app loads at run time.
   - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
 
-  - name: passivesync
+  - name: twinkeep
     buildsystem: simple
     build-commands:
       - cargo --offline fetch --locked
       - cargo --offline build --release --locked
-      - install -Dm755 target/release/passivesync-desktop -t /app/bin
-      - install -Dm755 target/release/passivesync -t /app/bin
-      - install -Dm644 packaging/flatpak/io.github.PassiveDesign.PassiveSync.desktop -t /app/share/applications
-      - install -Dm644 packaging/flatpak/io.github.PassiveDesign.PassiveSync.metainfo.xml -t /app/share/metainfo
-      - install -Dm644 crates/app/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.PassiveDesign.PassiveSync.png
+      - install -Dm755 target/release/twinkeep-desktop -t /app/bin
+      - install -Dm755 target/release/twinkeep -t /app/bin
+      - install -Dm644 packaging/flatpak/io.github.PassiveDesign.TwinKeep.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/io.github.PassiveDesign.TwinKeep.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 crates/app/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.PassiveDesign.TwinKeep.png
     sources:
       - type: dir
         path: ../..

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.PassiveDesign.PassiveSync</id>
-  <name>PassiveSync</name>
+  <id>io.github.PassiveDesign.TwinKeep</id>
+  <name>TwinKeep</name>
   <summary>Folder backup and sync</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <!-- TODO: the repository has no licence file yet. Replace with the real SPDX id. -->
@@ -10,19 +10,19 @@
     <name>PassiveDesign</name>
   </developer>
   <description>
-    <p>PassiveSync runs backup and sync jobs between folders, in real time or on a schedule. A job goes from a source folder to a destination folder, which can be local or on a network share.</p>
+    <p>TwinKeep runs backup and sync jobs between folders, in real time or on a schedule. A job goes from a source folder to a destination folder, which can be local or on a network share.</p>
     <p>Jobs can be one-way backups or two-way syncs, copy whole files or only the blocks that changed, keep older revisions of overwritten files, and check each copy against its source.</p>
-    <p>Closing the window keeps PassiveSync running in the system tray. The command line tool is included: run it with flatpak run --command=passivesync io.github.PassiveDesign.PassiveSync.</p>
+    <p>Closing the window keeps TwinKeep running in the system tray. The command line tool is included: run it with flatpak run --command=twinkeep io.github.PassiveDesign.TwinKeep.</p>
   </description>
-  <launchable type="desktop-id">io.github.PassiveDesign.PassiveSync.desktop</launchable>
-  <url type="homepage">https://github.com/PassiveDesign/PassiveSync</url>
-  <url type="bugtracker">https://github.com/PassiveDesign/PassiveSync/issues</url>
+  <launchable type="desktop-id">io.github.PassiveDesign.TwinKeep.desktop</launchable>
+  <url type="homepage">https://github.com/PassiveDesign/TwinKeep</url>
+  <url type="bugtracker">https://github.com/PassiveDesign/TwinKeep/issues</url>
   <categories>
     <category>Utility</category>
   </categories>
   <provides>
-    <binary>passivesync-desktop</binary>
-    <binary>passivesync</binary>
+    <binary>twinkeep-desktop</binary>
+    <binary>twinkeep</binary>
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
