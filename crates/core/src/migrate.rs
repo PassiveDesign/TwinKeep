@@ -171,11 +171,11 @@ pub fn migrate_storage(legacy_root: &Path, new_root: &Path) -> Result<StorageMov
     Ok(moved)
 }
 
-/// Start-up entry move (Windows Run value / Linux .desktop / macOS
-/// LaunchAgent plist). `None` = nothing to do.
+/// Start-up entry move (Linux .desktop / macOS LaunchAgent plist). `None` =
+/// nothing to do.
 pub fn migrate_autostart(open_at_startup: bool, in_sandbox: bool) -> Option<MigrationReport> {
-    // A Flatpak sandbox owns neither the desktop's start-up folder nor the
-    // host's registry, so there is nothing here it may touch.
+    // A Flatpak sandbox does not own the desktop's start-up folder, so
+    // there is nothing here it may touch.
     if in_sandbox {
         return None;
     }
@@ -183,15 +183,11 @@ pub fn migrate_autostart(open_at_startup: bool, in_sandbox: bool) -> Option<Migr
     {
         linux::migrate(open_at_startup)
     }
-    #[cfg(target_os = "windows")]
-    {
-        windows::migrate(open_at_startup)
-    }
     #[cfg(target_os = "macos")]
     {
         macos::migrate(open_at_startup)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = open_at_startup;
         None
@@ -294,140 +290,6 @@ mod linux {
                 old.display()
             ));
             summary = String::new();
-        }
-        Some(MigrationReport { summary, warnings })
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod windows {
-    use std::path::Path;
-
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_BINARY};
-    use winreg::{RegKey, RegValue};
-
-    use super::{MigrationReport, LEGACY_APP_NAME};
-
-    const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
-    const APPROVED: &str =
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    /// The bytes Windows writes for a start-up entry that is switched on.
-    const ENABLED: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-
-    fn has_value(root: &RegKey, path: &str, name: &str) -> bool {
-        match root.open_subkey(path) {
-            Ok(key) => key.get_raw_value(name).is_ok(),
-            Err(_) => false,
-        }
-    }
-
-    /// The old entry's approval state, or the enabled state when there is none.
-    fn approval_bytes(root: &RegKey) -> Vec<u8> {
-        let Ok(key) = root.open_subkey(APPROVED) else {
-            return ENABLED.to_vec();
-        };
-        match key.get_raw_value(LEGACY_APP_NAME) {
-            Ok(value) => value.bytes.to_vec(),
-            Err(_) => ENABLED.to_vec(),
-        }
-    }
-
-    fn remove_value(root: &RegKey, path: &str, name: &str) -> std::io::Result<()> {
-        match root.open_subkey_with_flags(path, KEY_SET_VALUE) {
-            Ok(key) => match key.delete_value(name) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                result => result,
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Writes the new entry and keeps the old approval state, then checks it
-    /// reads back before the caller removes the old values.
-    fn write_entry(root: &RegKey, exe: &Path) -> std::io::Result<()> {
-        let command = format!("\"{}\" --minimized", exe.display());
-        let (run, _) = root.create_subkey(RUN)?;
-        run.set_value("TwinKeep", &command)?;
-
-        let approval = approval_bytes(root);
-        let (approved, _) = root.create_subkey(APPROVED)?;
-        approved.set_raw_value(
-            "TwinKeep",
-            &RegValue {
-                bytes: approval.clone().into(),
-                vtype: REG_BINARY,
-            },
-        )?;
-
-        let run_ok = match root.open_subkey(RUN) {
-            Ok(key) => key
-                .get_value::<String, _>("TwinKeep")
-                .is_ok_and(|value| value == command),
-            Err(_) => false,
-        };
-        let approved_ok = match root.open_subkey(APPROVED) {
-            Ok(key) => match key.get_raw_value("TwinKeep") {
-                Ok(value) => value.bytes.to_vec() == approval,
-                Err(_) => false,
-            },
-            Err(_) => false,
-        };
-        if !run_ok || !approved_ok {
-            return Err(std::io::Error::other(
-                "the new start-up entry did not read back",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn migrate(open_at_startup: bool) -> Option<MigrationReport> {
-        let current = RegKey::predef(HKEY_CURRENT_USER);
-        let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
-        let user_entry = has_value(&current, RUN, LEGACY_APP_NAME);
-        let machine_entry = has_value(&machine, RUN, LEGACY_APP_NAME);
-        if !user_entry && !machine_entry {
-            return None;
-        }
-        let mut warnings = Vec::new();
-        let mut summary = String::new();
-        if user_entry {
-            if open_at_startup {
-                let exe = match std::env::current_exe() {
-                    Ok(exe) => exe,
-                    Err(error) => {
-                        warnings.push(format!("could not find the program's own path: {error}"));
-                        return Some(MigrationReport { summary, warnings });
-                    }
-                };
-                if let Err(error) = write_entry(&current, &exe) {
-                    warnings.push(format!("could not write the new start-up entry: {error}"));
-                    return Some(MigrationReport { summary, warnings });
-                }
-                summary = "moved the start-up entry to the new name".to_string();
-            } else {
-                summary = "removed the start-up entry left by the earlier name".to_string();
-            }
-            if let Err(error) = remove_value(&current, RUN, LEGACY_APP_NAME) {
-                warnings.push(format!("could not remove the old start-up entry: {error}"));
-            }
-            if let Err(error) = remove_value(&current, APPROVED, LEGACY_APP_NAME) {
-                warnings.push(format!(
-                    "could not remove the old start-up approval: {error}"
-                ));
-            }
-        }
-        if machine_entry {
-            // Only an earlier build that ran elevated could have written this,
-            // and removing it needs the same rights.
-            let removed = remove_value(&machine, RUN, LEGACY_APP_NAME)
-                .and_then(|()| remove_value(&machine, APPROVED, LEGACY_APP_NAME));
-            if removed.is_err() {
-                warnings.push(
-                    "the machine-wide start-up entry from the earlier build could not be removed; delete it once in Task Manager"
-                        .to_string(),
-                );
-            }
         }
         Some(MigrationReport { summary, warnings })
     }

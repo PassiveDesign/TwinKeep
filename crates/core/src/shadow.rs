@@ -22,8 +22,8 @@ pub struct Shadow {
     pub root: PathBuf,
 }
 
-/// Something that can make shadow copies. The real one asks Windows. Tests
-/// use a stand-in.
+/// Something that can make shadow copies. The real one never can on the
+/// systems supported here. Tests use a stand-in.
 pub trait Provider {
     /// Splits a path into the volume it is on and the path within it.
     /// `None` when the path is not on a volume that can be shadowed.
@@ -92,7 +92,6 @@ impl Drop for Session {
     }
 }
 
-#[cfg(not(windows))]
 mod system {
     use super::*;
 
@@ -111,158 +110,6 @@ mod system {
 
     pub fn is_locked(_: &io::Error) -> bool {
         false
-    }
-}
-
-#[cfg(windows)]
-mod system {
-    use super::*;
-    use std::fs;
-    use std::os::windows::process::CommandExt;
-    use std::path::{Component, Prefix};
-    use std::process::Command;
-    use std::sync::Once;
-
-    /// The file is open in another program that is not sharing it.
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    /// Another program has locked the part of the file being read.
-    const ERROR_LOCK_VIOLATION: i32 = 33;
-
-    pub fn is_locked(error: &io::Error) -> bool {
-        matches!(
-            error.raw_os_error(),
-            Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
-        )
-    }
-
-    /// Shadow copies made through Windows' own management interface, driven
-    /// from PowerShell, which every supported Windows has.
-    pub struct Vss;
-
-    /// Runs a PowerShell script with no window, returning what it printed.
-    fn powershell(script: &str) -> Result<String, String> {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("could not start PowerShell: {e}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        } else {
-            let said = String::from_utf8_lossy(&output.stderr);
-            Err(said
-                .lines()
-                .next()
-                .unwrap_or("no reason given")
-                .trim()
-                .to_string())
-        }
-    }
-
-    /// Ids of shadow copies this program made and has not yet deleted, kept
-    /// on disk so that ones left behind by a crash can be cleared later.
-    fn ledger() -> PathBuf {
-        std::env::temp_dir().join("twinkeep-shadows.txt")
-    }
-
-    fn is_id(id: &str) -> bool {
-        id.len() == 38
-            && id.starts_with('{')
-            && id.ends_with('}')
-            && id[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')
-    }
-
-    fn delete_shadow(id: &str) {
-        if !is_id(id) {
-            return;
-        }
-        let script = format!(
-            "Get-CimInstance -ClassName Win32_ShadowCopy -Filter \"ID='{id}'\" | Remove-CimInstance"
-        );
-        if let Err(why) = powershell(&script) {
-            log::warn!("could not delete shadow copy {id}: {why}");
-        }
-    }
-
-    fn set_ledger(change: impl FnOnce(&mut Vec<String>)) {
-        let mut ids: Vec<String> = fs::read_to_string(ledger())
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect();
-        change(&mut ids);
-        let _ = fs::write(ledger(), ids.join("\n"));
-    }
-
-    /// Once per process: deletes shadow copies an earlier run left behind.
-    fn clear_leftovers() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            let ids = fs::read_to_string(ledger()).unwrap_or_default();
-            for id in ids.lines() {
-                delete_shadow(id);
-            }
-            let _ = fs::remove_file(ledger());
-        });
-    }
-
-    impl Provider for Vss {
-        fn volume_of(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
-            let mut parts = path.components();
-            let letter = match parts.next()? {
-                Component::Prefix(prefix) => match prefix.kind() {
-                    Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            if !matches!(parts.next()?, Component::RootDir) || !letter.is_ascii_alphabetic() {
-                return None;
-            }
-            let volume = PathBuf::from(format!("{}:\\", letter as char));
-            Some((volume, parts.as_path().to_path_buf()))
-        }
-
-        fn create(&mut self, volume: &Path) -> Result<Shadow, String> {
-            if !crate::platform::is_elevated() {
-                return Err(
-                    "making one needs administrator rights. Turn on \"Run as administrator\" in Preferences"
-                        .into(),
-                );
-            }
-            clear_leftovers();
-            // `volume` is a drive letter, a colon and a backslash: see above.
-            let script = format!(
-                "$ErrorActionPreference = 'Stop'; \
-                 $r = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create \
-                      -Arguments @{{ Volume = '{}'; Context = 'ClientAccessible' }}; \
-                 if ($r.ReturnValue -ne 0) {{ [Console]::Error.WriteLine('Windows refused, with code ' + $r.ReturnValue); exit 3 }}; \
-                 $s = Get-CimInstance -ClassName Win32_ShadowCopy -Filter (\"ID='\" + $r.ShadowID + \"'\"); \
-                 [Console]::Out.WriteLine($r.ShadowID); \
-                 [Console]::Out.WriteLine($s.DeviceObject)",
-                volume.display()
-            );
-            let printed = powershell(&script)?;
-            let mut lines = printed.lines().map(str::trim).filter(|l| !l.is_empty());
-            let (Some(id), Some(device)) = (lines.next(), lines.next()) else {
-                return Err("Windows did not say where the shadow copy is".into());
-            };
-            if !is_id(id) {
-                return Err(format!("unexpected shadow copy id {id}"));
-            }
-            set_ledger(|ids| ids.push(id.to_string()));
-            Ok(Shadow {
-                id: id.to_string(),
-                // The trailing separator makes this the volume's root folder.
-                root: PathBuf::from(format!("{device}\\")),
-            })
-        }
-
-        fn delete(&mut self, id: &str) {
-            delete_shadow(id);
-            set_ledger(|ids| ids.retain(|other| other != id));
-        }
     }
 }
 

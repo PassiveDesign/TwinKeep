@@ -13,53 +13,8 @@ pub fn is_elevated() -> bool {
     twinkeep_core::platform::is_elevated()
 }
 
-/// Starts a second copy of the app with administrator rights. Windows asks
-/// the user to allow it. On success the caller should exit so the new copy
-/// takes over.
-#[cfg(windows)]
-pub fn relaunch_elevated() -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(Some(0)).collect() };
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = wide(exe.as_os_str());
-    let verb = wide("runas".as_ref());
-    // Carry this copy's own arguments over, such as starting in the tray.
-    let mut args = RELAUNCHED_FLAG.to_string();
-    for arg in std::env::args()
-        .skip(1)
-        .filter(|arg| arg != RELAUNCHED_FLAG)
-    {
-        args.push(' ');
-        args.push_str(&arg);
-    }
-    let args = wide(args.as_ref());
-    // SAFETY: every string is null-terminated and outlives the call.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            exe.as_ptr(),
-            args.as_ptr(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // Values above 32 mean it started. Anything else is a failure, most
-    // often the user answering No to the Windows prompt.
-    if result as usize > 32 {
-        Ok(())
-    } else {
-        Err(
-            "Windows did not start the app as administrator. The prompt may have been declined."
-                .into(),
-        )
-    }
-}
-
-#[cfg(not(windows))]
+/// Would start a second copy of the app with administrator rights. No
+/// supported system offers that, so it always says why not.
 pub fn relaunch_elevated() -> Result<(), String> {
     Err("Running as administrator is only available on Windows.".into())
 }

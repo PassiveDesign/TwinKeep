@@ -25,9 +25,6 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis"
-    ],
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"
@@ -35,15 +32,7 @@
     "publisher": "PassiveDesign",
     "category": "Utility",
     "shortDescription": "Folder backup and sync",
-    "longDescription": "Runs backup and sync jobs between folders, in real time or on a schedule.",
-    "windows": {
-      "webviewInstallMode": {
-        "type": "downloadBootstrapper"
-      },
-      "nsis": {
-        "installMode": "currentUser"
-      }
-    }
+    "longDescription": "Runs backup and sync jobs between folders, in real time or on a schedule."
   },
   "mainBinaryName": "twinkeep-desktop"
 }

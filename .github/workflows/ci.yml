@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,10 +30,6 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-        env:
-          # The Windows runner has administrator rights, so the locked-file
-          # test must really make a shadow copy there, not skip.
-          TWINKEEP_REQUIRE_VSS: ${{ runner.os == 'Windows' && '1' || '' }}
 
   # The desktop window's page, driven in a browser against a stand-in backend.
   ui:
@@ -46,39 +42,3 @@ jobs:
       - run: npm install --no-save playwright
       - run: npx playwright install --with-deps chromium
       - run: node crates/app/tests/ui.js
-
-  # A ready-to-run Windows build and an installer, downloadable from the run's
-  # Artifacts section.
-  windows-build:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release
-      - run: cargo build --release --locked
-        env:
-          # Link the C runtime in, so the exe runs on a machine with nothing installed.
-          RUSTFLAGS: -C target-feature=+crt-static
-      - run: target/release/twinkeep.exe --version
-      - uses: actions/upload-artifact@v4
-        with:
-          name: twinkeep-windows-x64
-          path: |
-            target/release/twinkeep.exe
-            target/release/twinkeep-desktop.exe
-          if-no-files-found: error
-      # The installer: the desktop app, with the command line tool beside it.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npx --yes @tauri-apps/cli@2 build --bundles nsis --config tauri.installer.conf.json
-        working-directory: crates/app
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
-      - uses: actions/upload-artifact@v4
-        with:
-          name: twinkeep-windows-installer
-          path: target/release/bundle/nsis/*-setup.exe
-          if-no-files-found: error
