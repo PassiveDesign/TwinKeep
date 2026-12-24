@@ -1313,6 +1313,27 @@ fn a_case_only_rename_is_carried_over_as_a_rename() {
     assert_eq!(f.run().planned, vec![], "the record has the new names");
 }
 
+/// H6. Where case is ignored, a run whose case rename was refused finds the
+/// old files under the new names as well. The picture it leaves then lists
+/// them twice, and the next run would delete "one" of the two.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_case_rename_leaves_no_trusted_snapshot() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.snapshot.enabled = true;
+    write(f.src("data/Photos/one.jpg"), "1", 1000);
+    f.run();
+    fs::rename(f.src("data/Photos"), f.src("data/photos")).unwrap();
+    // A folder the snapshot does not know of has the new name, so the
+    // rename is refused without anything failing.
+    fs::create_dir(f.dst("data/photos")).unwrap();
+    assert!(f.run().used_snapshot);
+
+    assert!(!f.run().used_snapshot, "the destination is walked");
+    assert_eq!(read(f.dst("data/photos/one.jpg")), "1");
+    assert!(f.run().used_snapshot, "and the walk renews the snapshot");
+}
+
 /// Guard for H6: two such names are two files where the system says so.
 #[cfg(target_os = "linux")]
 #[test]
