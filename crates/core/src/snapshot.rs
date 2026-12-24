@@ -134,7 +134,10 @@ pub fn refresh(tree: &mut Tree, destination: &Path, plan: &Plan) {
             | Action::Copy { path, .. }
             | Action::Delete { path, .. } => path,
         };
-        match fs::symlink_metadata(destination.join(path)) {
+        // A file behind a link is not recorded as being in the destination.
+        let meta = crate::exec::clear_of_links(destination, path)
+            .and_then(|()| fs::symlink_metadata(destination.join(path)));
+        match meta {
             Ok(meta) if meta.is_dir() || meta.is_file() => {
                 tree.insert(path.clone(), Entry::from_metadata(&meta));
             }

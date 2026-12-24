@@ -1,7 +1,7 @@
 //! One run of a job from start to finish.
 
-use std::collections::HashMap;
-use std::fs;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -16,7 +16,8 @@ use crate::job::{Job, SyncMode};
 use crate::plan;
 use crate::platform::LowPriority;
 use crate::progress::{Progress, Tracker, ACTION_COST};
-use crate::scan::{self, scan};
+use crate::respell;
+use crate::scan::{self, fold_case, scan};
 use crate::settings::Settings;
 use crate::snapshot;
 use crate::state::{Folders, State};
@@ -32,6 +33,34 @@ fn job_lock(name: &str) -> Arc<Mutex<()>> {
         .entry(name.to_lowercase())
         .or_default()
         .clone()
+}
+
+/// Holds a job for this process until the returned file is dropped, waiting
+/// for another process to finish with it first. The system lets go of the
+/// lock if the process dies. The file is never deleted: two processes could
+/// then each hold a lock on a different file of the same name.
+fn lock_across_processes(state_dir: &Path, name: &str) -> Result<File> {
+    fs::create_dir_all(state_dir).with_context(|| format!("creating {}", state_dir.display()))?;
+    let path = state_dir.join(format!("{}.lock", name.to_lowercase()));
+    let context = || format!("locking {}", path.display());
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(context)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            log::info!("[{name}] another TwinKeep is running this job; waiting for it");
+            file.lock().with_context(context)?;
+        }
+        Err(TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+            log::warn!("[{name}] {} cannot be locked: {e}", path.display());
+        }
+        Err(TryLockError::Error(e)) => return Err(e).with_context(context),
+    }
+    Ok(file)
 }
 
 static MAX_PARALLEL: AtomicUsize = AtomicUsize::new(2);
@@ -97,8 +126,9 @@ pub struct RunOptions {
 /// An `Err` means the run could not start or finish as a whole. Individual
 /// files that failed are listed in `Report::errors`.
 ///
-/// Two runs of the same job never overlap within one process: the second
-/// waits for the first. So a manual run and a triggered run cannot collide.
+/// Two runs of the same job never overlap, in one process or in several
+/// sharing a state folder: the second waits for the first. So a manual run
+/// and a triggered run cannot collide.
 pub fn run_job(job: &Job, state_dir: &Path, options: RunOptions) -> Result<Report> {
     run_job_with(job, state_dir, options, &|_| {})
 }
@@ -115,6 +145,10 @@ pub fn run_job_with(
     job.validate()?;
     let lock = job_lock(&job.name);
     let _running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A preview changes nothing, so it neither waits nor leaves a file.
+    let _held = (!options.dry_run)
+        .then(|| lock_across_processes(state_dir, &job.name))
+        .transpose()?;
     // A preview changes nothing and is quick, so it does not queue.
     let _slot = (!options.dry_run).then(Slot::take);
     let _low = if LOW_PRIORITY.load(Ordering::Relaxed) && !options.dry_run {
@@ -163,7 +197,7 @@ pub fn run_job_with(
     } else {
         None
     };
-    let source = scan(&job.source, &filter)?;
+    let mut source = scan(&job.source, &filter)?;
     let used_snapshot = remembered.is_some();
     let (mut destination, scanned_at) = match remembered {
         Some((tree, scanned_at)) => (tree, scanned_at),
@@ -172,7 +206,7 @@ pub fn run_job_with(
 
     let two_way = job.mode == SyncMode::TwoWay;
     let state_file = State::file(state_dir, &job.name);
-    let state = if two_way {
+    let mut state = if two_way {
         State::load_for(&state_file, job)?
     } else {
         State::default()
@@ -208,6 +242,7 @@ pub fn run_job_with(
                      Check both folders are connected, or run with force to go ahead"
                 );
             }
+            check_folders_are_the_same(&state, &source, &destination)?;
         } else if !two_way && emptied(&source, &destination) {
             bail!(
                 "the source is empty, so the backup would delete everything in the destination. \
@@ -215,6 +250,14 @@ pub fn run_job_with(
             );
         }
     }
+
+    respell::respell(
+        job,
+        &mut source,
+        &mut destination,
+        &mut state,
+        options.dry_run,
+    );
 
     // Files already in place with only a different time are not copied
     // again: always on a job's first run and a changeover to two-way, and
@@ -266,7 +309,12 @@ pub fn run_job_with(
         .collect();
     let mut tracker = Tracker::new(on_progress, weights)
         .limit_rate(job.bandwidth_limit_kbps.map(|kb| u64::from(kb) * 1000));
-    exec::execute_tracked(job, &plan, &archive::new_stamp(), &mut report, &mut tracker);
+    let seen = exec::Seen {
+        source: &source,
+        destination: &destination,
+    };
+    let stamp = archive::new_stamp();
+    exec::execute_seen(job, &plan, &stamp, seen, &mut report, &mut tracker);
 
     if !job.uses_snapshot() {
         // A picture left from when the option was on would be out of date
@@ -310,6 +358,50 @@ pub fn run_job_with(
         }
     }
     Ok(report)
+}
+
+/// Stops a two-way run when a side has lost all, or nearly all, of the files
+/// the job synced before while the other side still has them. That is what
+/// another drive in the same place looks like, and carrying it across as
+/// deletions would wipe the good side.
+fn check_folders_are_the_same(
+    state: &State,
+    source: &crate::scan::Tree,
+    destination: &crate::scan::Tree,
+) -> Result<()> {
+    let files = |tree: &crate::scan::Tree| -> HashSet<String> {
+        tree.iter()
+            .filter(|(_, e)| !e.is_dir)
+            .map(|(path, _)| fold_case(path))
+            .collect()
+    };
+    let (on_source, on_destination) = (files(source), files(destination));
+    let recorded: Vec<String> = state
+        .entries
+        .iter()
+        .filter(|(_, e)| !e.source.is_dir)
+        .map(|(path, _)| fold_case(path))
+        .collect();
+    for (name, here, there) in [
+        ("source", &on_source, &on_destination),
+        ("destination", &on_destination, &on_source),
+    ] {
+        let kept = recorded.iter().filter(|p| here.contains(*p)).count();
+        let lost = recorded
+            .iter()
+            .filter(|p| !here.contains(*p) && there.contains(*p))
+            .count();
+        let nearly_all = lost >= DELETE_LIMIT_FLOOR && kept * 20 < kept + lost;
+        if (kept == 0 && lost > 0) || nearly_all {
+            bail!(
+                "the {name} has only {kept} of the {} files this job synced before, so syncing \
+                 would delete the others from the other side. Check both folders are the ones \
+                 you expect, or run with force to go ahead",
+                kept + lost
+            );
+        }
+    }
+    Ok(())
 }
 
 const BOTH_HAVE_FILES: &str = "both folders already have files in them, and a new two-way job \

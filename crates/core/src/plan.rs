@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::scan::{Entry, Tree};
+use crate::scan::{fold_case, Entry, Tree};
 use crate::state::{State, CROSS_SIDE_TOLERANCE_MS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +111,38 @@ impl Builder {
     }
 
     fn finish(mut self) -> Plan {
+        // On a file system that ignores case, `A.txt` and `a.txt` are one
+        // file, and deleting one after writing the other destroys it. Where
+        // they really are two, the next run deletes the old one.
+        let written: BTreeSet<(bool, String)> = self
+            .create_dirs
+            .iter()
+            .chain(&self.copies)
+            .filter_map(|action| match action {
+                Action::CreateDir { side, path } | Action::Copy { to: side, path, .. } => {
+                    Some((*side == Side::Source, fold_case(path)))
+                }
+                Action::Delete { .. } => None,
+            })
+            .collect();
+        let mut held = Vec::new();
+        for deletes in [&mut self.delete_files, &mut self.delete_dirs] {
+            deletes.retain(|action| {
+                let Action::Delete { side, path, .. } = action else {
+                    return true;
+                };
+                let clash = written.contains(&(*side == Side::Source, fold_case(path)));
+                if clash {
+                    held.push((
+                        path.clone(),
+                        "was not deleted, as its name differs only by case from one being written"
+                            .to_string(),
+                    ));
+                }
+                !clash
+            });
+        }
+        self.skipped.append(&mut held);
         self.delete_dirs.reverse();
         let mut actions = self.create_dirs;
         actions.append(&mut self.copies);

@@ -102,6 +102,9 @@ pub fn reconcile(
         done_bytes += s.size;
         let src = job.source.join(path);
         let dst = job.destination.join(path);
+        if crate::exec::clear_of_links(&job.destination, path).is_err() {
+            continue;
+        }
         if !same_contents(&src, &dst).unwrap_or(false) {
             continue;
         }

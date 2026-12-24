@@ -18,9 +18,10 @@
 //!   off like any other failure.
 //! - **Recover the watcher.** If the folder cannot be watched (say the
 //!   source is not connected yet), setting it up is retried on the same
-//!   schedule instead of the job stopping for good.
+//!   schedule instead of the job stopping for good. The watch is also renewed
+//!   when a watched folder is replaced.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use chrono::Local;
+use notify::event::ModifyKind;
 use notify::{EventKind, RecursiveMode, Watcher};
 
 use crate::config::Config;
@@ -302,6 +304,95 @@ fn cron(job: &Job, expression: &str, wake: bool, stop: &AtomicBool, run: Run) ->
     Ok(())
 }
 
+/// How often a real-time job checks that the folders it watches are still
+/// the ones at those paths.
+const ROOT_CHECK: Duration = Duration::from_secs(1);
+
+/// Least time between two renewals of the watch, in case a file system
+/// gives a folder a new identity every time it is asked.
+const REWATCH_EVERY: Duration = Duration::from_secs(30);
+
+/// Tells one folder from another later put at the same path.
+#[cfg(unix)]
+type RootId = (u64, u64, Option<std::time::SystemTime>);
+#[cfg(not(unix))]
+type RootId = Option<std::time::SystemTime>;
+
+fn root_id(root: &Path) -> Option<RootId> {
+    let meta = std::fs::metadata(root).ok().filter(|m| m.is_dir())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino(), meta.created().ok()))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(meta.created().ok())
+    }
+}
+
+/// A watch on a job's folders, and which folders they were.
+struct Watch {
+    events: mpsc::Receiver<notify::Result<notify::Event>>,
+    _watcher: notify::RecommendedWatcher,
+    roots: Vec<(PathBuf, Option<RootId>)>,
+}
+
+impl Watch {
+    fn start(job: &Job) -> Result<Watch> {
+        let mut roots = vec![job.source.clone()];
+        if job.mode == SyncMode::TwoWay {
+            roots.push(job.destination.clone());
+        }
+        // Noted before watching, so a swap in between is seen as one.
+        let roots = roots
+            .into_iter()
+            .map(|root| {
+                let id = root_id(&root);
+                (root, id)
+            })
+            .collect();
+        let (tx, events) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(move |event| {
+            let _ = tx.send(event);
+        })?;
+        watcher
+            .watch(&job.source, RecursiveMode::Recursive)
+            .with_context(|| format!("cannot watch {} for changes", job.source.display()))?;
+        if job.mode == SyncMode::TwoWay {
+            // Shares often cannot be watched. The rescan covers for that.
+            if let Err(e) = watcher.watch(&job.destination, RecursiveMode::Recursive) {
+                log::warn!(
+                    "[{}] cannot watch {} ({e}); relying on rescan_secs for changes there",
+                    job.name,
+                    job.destination.display()
+                );
+            }
+        }
+        Ok(Watch {
+            events,
+            _watcher: watcher,
+            roots,
+        })
+    }
+
+    /// Whether the event says a watched folder itself was moved or removed.
+    fn lost_root(&self, event: &notify::Event) -> bool {
+        matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        ) && event
+            .paths
+            .iter()
+            .any(|path| self.roots.iter().any(|(root, _)| root == path))
+    }
+
+    /// Whether a different folder, or none, is now at a watched path.
+    fn replaced(&self) -> bool {
+        self.roots.iter().any(|(root, id)| root_id(root) != *id)
+    }
+}
+
 fn realtime(
     job: &Job,
     debounce: Duration,
@@ -310,23 +401,7 @@ fn realtime(
     run: Run,
     health: &mut Health,
 ) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(move |event| {
-        let _ = tx.send(event);
-    })?;
-    watcher
-        .watch(&job.source, RecursiveMode::Recursive)
-        .with_context(|| format!("cannot watch {} for changes", job.source.display()))?;
-    if job.mode == SyncMode::TwoWay {
-        // Shares often cannot be watched. The rescan covers for that.
-        if let Err(e) = watcher.watch(&job.destination, RecursiveMode::Recursive) {
-            log::warn!(
-                "[{}] cannot watch {} ({e}); relying on rescan_secs for changes there",
-                job.name,
-                job.destination.display()
-            );
-        }
-    }
+    let mut watch = Watch::start(job)?;
 
     // Longest a steady stream of changes can put a run off.
     let max_wait = (debounce * 10).max(Duration::from_secs(30));
@@ -350,9 +425,19 @@ fn realtime(
     };
     last_run = run_once(&mut hold, health);
 
+    let mut lost = false;
+    let mut next_check = Instant::now() + ROOT_CHECK;
+    let mut may_rewatch = Instant::now();
+
     while !stopped(stop) {
-        let changed = match rx.recv_timeout(TICK) {
-            Ok(Ok(event)) => is_relevant(job, &event),
+        let changed = match watch.events.recv_timeout(TICK) {
+            Ok(Ok(event)) => {
+                if watch.lost_root(&event) {
+                    lost = true;
+                    next_check = Instant::now();
+                }
+                is_relevant(job, &event)
+            }
             Ok(Err(e)) => {
                 // Usually an overflow: changes were missed, so run to catch up.
                 log::warn!("[{}] watcher: {e}", job.name);
@@ -364,6 +449,22 @@ fn realtime(
         let now = Instant::now();
         if changed {
             pending = Some((pending.map_or(now, |(first, _)| first), now));
+        }
+        // A watch follows the folder, not the path. If another folder is now
+        // at the path, watch that one and run to catch up.
+        if now >= next_check {
+            next_check = now + ROOT_CHECK;
+            lost = lost || watch.replaced();
+            if lost && now >= may_rewatch && job.source.is_dir() {
+                log::info!(
+                    "[{}] a watched folder was replaced; watching it again",
+                    job.name
+                );
+                watch = Watch::start(job)?;
+                lost = false;
+                may_rewatch = now + REWATCH_EVERY;
+                pending = Some((now, now));
+            }
         }
         let due = match hold {
             // Backing off: nothing runs until the wait is over, then retry.

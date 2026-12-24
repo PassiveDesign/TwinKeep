@@ -5,7 +5,7 @@ members = ["crates/core", "crates/cli", "crates/app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.91"
 repository = "https://github.com/PassiveDesign/TwinKeep"
 
 [profile.release]

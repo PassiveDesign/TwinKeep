@@ -230,7 +230,7 @@ pub fn build(job: &Job, on_progress: &dyn Fn(&Progress)) -> Result<Catalogue> {
         } else if meta.is_file() {
             let entry = Entry::from_metadata(&meta);
             files.push((key, entry.size, entry.mtime_ms));
-            if files.len() % 2000 == 0 {
+            if files.len().is_multiple_of(2000) {
                 on_progress(&Progress {
                     phase: Phase::Scanning,
                     percent: 0,

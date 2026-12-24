@@ -12,7 +12,7 @@ and tray icon, and a command line tool. They share the same jobs.
 | --- | --- |
 | Direction | **One-way** backup (destination is made to match the source) or **two-way** sync (changes on either side go to the other) |
 | When it runs | On demand, in **real time** as files change, every N seconds, or on a **cron** schedule |
-| How changed files are copied | **Whole file** replacement, or **delta** (only the blocks that differ are rewritten) |
+| How changed files are copied | **Whole file** replacement, or **delta** (only the blocks that differ are taken from the source) |
 | Old revisions | Optionally **archived** when a file is overwritten or deleted, with an optional retention period |
 | Verification | Optionally read each copy back and compare its **checksum** with the source |
 | Destination snapshot | One-way jobs can **remember what is in the destination** instead of reading through it on every run, for large folders and network shares |
@@ -128,7 +128,7 @@ that first needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
 
 ## Command line quick start
 
-Needs [Rust](https://rustup.rs) 1.80 or later.
+Needs [Rust](https://rustup.rs) 1.91 or later.
 
 ```sh
 cargo build --release        # binary at target/release/twinkeep
@@ -315,6 +315,9 @@ kept: in the archive if it is on, otherwise beside the file as
 `name (conflict <time>).ext`. If a file was deleted on one side and edited on
 the other, the edit wins.
 
+**Changes during a run.** A file that changes while a run is under way is left
+alone, reported as skipped, and dealt with by the next run.
+
 **Starting a two-way job.** A new two-way job has no record yet, so it could
 not tell which side changed a file, and every file that differs would become
 a conflict. So it has to start with at least one of its folders empty (folders
@@ -355,11 +358,12 @@ so it holds to that rate on average across all the job's files.
 them are synced, and folders that hold no matching file are left out. Exclude
 patterns still apply on top.
 
-**Delta copies.** The changed file is compared with the existing copy in
-128 KiB blocks and only differing blocks are rewritten in place. This cuts
-what is *written* to the destination. It still *reads* the existing copy to
-compare, so over a network share it saves upload, not download. A new file is
-always copied whole.
+**Delta copies.** The existing copy is duplicated beside itself, only the
+128 KiB blocks that differ from the source are rewritten in the duplicate, and
+it is then renamed into place. An interrupted run never leaves a half-updated
+file. It needs free space for a second copy. On a share that cannot copy files
+by itself the duplicate passes over the network, so whole-file copies can be
+faster there. A new file is always copied whole.
 
 **Whole-file copies.** Written to a temporary file beside the target and then
 renamed into place, so a half-written file is never visible.
@@ -389,12 +393,12 @@ files, which would trigger the next run, and so on. Three things stop that:
   than the job stopping until the next restart.
 
 **Checksum verification.** With `verify` on, each copy is read back and its
-BLAKE3 checksum compared with the source. A whole-file copy is checked before
-it replaces the existing file, so a bad copy is never kept. A delta copy is
-checked in place and redone as a whole-file copy if it does not match. If the
-source changed while it was being copied, that is reported and the file is
-copied again on the next run. Verification reads both files in full, so it
-roughly doubles the time a copy takes.
+BLAKE3 checksum compared with the source. Both kinds of copy are checked before
+they replace the existing file, so a bad copy is never kept. A delta copy that
+does not match is redone as a whole-file copy. If the source changed while it
+was being copied, that is reported and the file is copied again on the next
+run. Verification reads both files in full, so it roughly doubles the time a
+copy takes.
 
 **Destination snapshots.** Reading through a large folder, above all on a
 network share, can take far longer than copying the few files that changed.
@@ -441,6 +445,10 @@ logged once. A log is trimmed when it passes 512 KB.
 counting runs started by hand. A run that is due while all places are taken
 waits, and shows as running while it does. Previews do not wait.
 
+The app and the command line tool never run the same job at once; the second
+waits. They coordinate through `state/<job>.lock`, which is empty and can
+stay.
+
 **Low priority.** On Windows the thread doing a run enters background mode,
 which lowers its processor, disk and memory priority together and leaves the
 window responsive. On Linux the thread's niceness is raised and its disk I/O
@@ -467,6 +475,9 @@ would be carried across, since that is what an unplugged drive or dropped
 share looks like. A new two-way job refuses if both folders already have
 files (see [Starting a two-way job](#how-it-behaves)). `--force` overrides
 both.
+
+A two-way job also refuses when a side has lost all, or nearly all (over 95%,
+from 10 files up), of the files it synced before. `--force` overrides.
 
 ## Layout
 

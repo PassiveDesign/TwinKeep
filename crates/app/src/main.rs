@@ -442,7 +442,7 @@ fn save_job(
             .find(|j| &j.name == name)
             .cloned()
     });
-    let set_up_anew = old.map_or(true, |old| {
+    let set_up_anew = old.is_none_or(|old| {
         old.mode != job.mode || old.source != job.source || old.destination != job.destination
     });
     if set_up_anew {
