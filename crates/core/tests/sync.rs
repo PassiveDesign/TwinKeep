@@ -1012,3 +1012,318 @@ fn the_deletion_limit_stops_a_run_that_would_delete_too_much() {
     };
     assert_eq!(run_job(&f.job, &f.state, forced).unwrap().files_deleted, 15);
 }
+
+// ------------------------------------------- interrupted and crowded runs
+
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// C1. The panic stands in for the process being killed part way.
+#[test]
+fn an_interrupted_delta_copy_reaches_neither_side() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use twinkeep_core::{run_job_with, Phase};
+
+    let mut f = Fixture::new(SyncMode::TwoWay);
+    f.job.copy = CopyMode::Delta;
+    let len = twinkeep_core::exec::DELTA_BLOCK * 16;
+    let (old, new) = (vec![b'A'; len], vec![b'B'; len]);
+    write(f.src("big.bin"), &old, 1000);
+    f.run();
+    write(f.src("big.bin"), &new, 2000);
+
+    // About a quarter of a second per block, so progress is reported.
+    f.job.bandwidth_limit_kbps = Some(500);
+    let died = catch_unwind(AssertUnwindSafe(|| {
+        run_job_with(&f.job, &f.state, RunOptions::default(), &|p| {
+            if p.phase == Phase::Syncing && p.percent > 0 {
+                panic!("killed part way");
+            }
+        })
+    }));
+    assert!(died.is_err(), "the run was not interrupted");
+    let left = fs::read(f.dst("big.bin")).unwrap();
+    assert!(left == old, "the destination was left half updated");
+
+    f.job.bandwidth_limit_kbps = None;
+    let report = f.run();
+    assert_eq!(report.conflicts, Vec::<String>::new());
+    assert!(fs::read(f.src("big.bin")).unwrap() == new, "source damaged");
+    assert!(fs::read(f.dst("big.bin")).unwrap() == new, "not updated");
+}
+
+/// H1.
+#[test]
+fn two_way_refuses_when_a_side_was_replaced() {
+    for count in [3, 30] {
+        let f = Fixture::new(SyncMode::TwoWay);
+        for n in 0..count {
+            write(f.src(&format!("f{n}.txt")), "x", 1000);
+        }
+        f.run();
+        // Another drive turns up in the same place.
+        fs::remove_dir_all(&f.job.destination).unwrap();
+        write(f.dst("unrelated.txt"), "u", 1000);
+
+        for dry_run in [true, false] {
+            let options = RunOptions {
+                dry_run,
+                ..Default::default()
+            };
+            let error = run_job(&f.job, &f.state, options)
+                .expect_err("ran against a different folder")
+                .to_string();
+            assert!(error.contains("the destination has only 0 of"), "{error}");
+            assert!(error.ends_with("run with force to go ahead"), "{error}");
+        }
+        assert_eq!(names_in(&f.job.source).len(), count);
+    }
+}
+
+/// Runs the job, calling `during` as it starts on `a.txt`, its first copy.
+fn run_while(f: &Fixture, during: impl Fn()) -> Report {
+    use twinkeep_core::run_job_with;
+    let report = run_job_with(&f.job, &f.state, RunOptions::default(), &|p| {
+        if p.current.as_deref() == Some("a.txt") {
+            during();
+        }
+    })
+    .unwrap();
+    assert_eq!(report.errors, vec![]);
+    report
+}
+
+/// H2.
+#[test]
+fn a_file_edited_during_the_run_is_not_overwritten() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("z.txt"), "base", 1000);
+    f.run();
+    write(f.src("a.txt"), "first in line", 2000);
+    write(f.src("z.txt"), "source edit", 2000);
+    let report = run_while(&f, || write(f.dst("z.txt"), "destination edit", 5000));
+    assert_eq!(read(f.dst("z.txt")), "destination edit");
+    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+    assert_eq!(report.skipped[0].0, "z.txt");
+
+    // The next run sees both edits, and keeps both.
+    let report = f.run();
+    assert_eq!(report.conflicts, vec!["z.txt".to_string()]);
+    assert_eq!(read(f.src("z.txt")), "destination edit");
+    let kept: Vec<_> = names_in(&f.job.source)
+        .into_iter()
+        .filter(|name| name.starts_with("z (conflict "))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(read(f.src(&kept[0])), "source edit");
+}
+
+/// H2, deletions.
+#[test]
+fn a_file_edited_during_the_run_is_not_deleted() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("gone.txt"), "base", 1000);
+    write(f.src("stay.txt"), "stay", 1000);
+    f.run();
+    write(f.src("a.txt"), "first in line", 2000);
+    fs::remove_file(f.src("gone.txt")).unwrap();
+    run_while(&f, || write(f.dst("gone.txt"), "edited since", 5000));
+    assert!(f.dst("gone.txt").exists(), "the edit was deleted");
+    f.run();
+    assert_eq!(read(f.src("gone.txt")), "edited since");
+}
+
+/// H2, and how H6 finds two names that are one file on the target.
+#[test]
+fn a_file_that_appears_during_the_run_is_not_overwritten() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "first in line", 1000);
+    write(f.src("b.txt"), "from source", 1000);
+    let report = run_while(&f, || write(f.dst("b.txt"), "made meanwhile", 5000));
+    assert_eq!(read(f.dst("b.txt")), "made meanwhile");
+    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+}
+
+/// H3. A second handle conflicts just as another process would.
+#[test]
+fn a_run_holds_a_lock_other_processes_can_see() {
+    use std::cell::Cell;
+    use std::time::Duration;
+    use twinkeep_core::{run_job_with, Phase};
+
+    let f = Fixture::new(SyncMode::OneWay);
+    let open = || {
+        fs::create_dir_all(&f.state).unwrap();
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(f.state.join("test.lock"))
+            .unwrap()
+    };
+
+    // Held while the run works, and let go afterwards.
+    write(f.src("a.txt"), "a", 1000);
+    let (looked, free) = (Cell::new(false), Cell::new(false));
+    run_job_with(&f.job, &f.state, RunOptions::default(), &|p| {
+        if p.phase == Phase::Syncing {
+            looked.set(true);
+            free.set(free.get() || open().try_lock().is_ok());
+        }
+    })
+    .unwrap();
+    assert!(looked.get());
+    assert!(!free.get(), "another process could have run the job too");
+    assert!(open().try_lock().is_ok(), "the lock was not let go");
+
+    // A run waits while someone else holds it.
+    write(f.src("b.txt"), "b", 1000);
+    let held = open();
+    held.lock().unwrap();
+    let ran_early = std::thread::scope(|scope| {
+        let run = scope.spawn(|| run_job(&f.job, &f.state, RunOptions::default()).unwrap());
+        std::thread::sleep(Duration::from_millis(500));
+        let ran_early = f.dst("b.txt").exists();
+        drop(held);
+        run.join().unwrap();
+        ran_early
+    });
+    assert!(!ran_early, "the run did not wait");
+    assert!(f.dst("b.txt").exists());
+}
+
+/// H3. The name every run used to share.
+#[test]
+fn a_temporary_file_of_another_run_is_left_alone() {
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "a", 1000);
+    write(f.dst(".a.txt.tktmp"), "another run's", 1000);
+    f.run();
+    assert_eq!(read(f.dst("a.txt")), "a");
+    assert_eq!(names_in(&f.job.destination), [".a.txt.tktmp", "a.txt"]);
+    assert_eq!(read(f.dst(".a.txt.tktmp")), "another run's");
+}
+
+/// H4.
+#[cfg(unix)]
+#[test]
+fn symlinks_in_a_target_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let outside = |f: &Fixture| f.job.source.parent().unwrap().join("outside");
+    let skipped = |report: &Report, path: &str| report.skipped.iter().any(|(p, _)| p == path);
+
+    // A linked folder in the destination.
+    let f = Fixture::new(SyncMode::OneWay);
+    write(outside(&f).join("f.txt"), "precious", 500);
+    symlink(outside(&f), f.dst("d")).unwrap();
+    write(f.src("d/f.txt"), "from source", 1000);
+    write(f.src("d/new.txt"), "from source", 1000);
+    let report = f.run();
+    assert_eq!(read(outside(&f).join("f.txt")), "precious");
+    assert!(!outside(&f).join("new.txt").exists());
+    assert!(skipped(&report, "d/f.txt"), "{:?}", report.skipped);
+
+    // A linked file, with delta copies.
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.copy = CopyMode::Delta;
+    write(outside(&f).join("f.txt"), "precious", 500);
+    symlink(outside(&f).join("f.txt"), f.dst("f.txt")).unwrap();
+    write(f.src("f.txt"), "from source", 1000);
+    let report = f.run();
+    assert_eq!(read(outside(&f).join("f.txt")), "precious");
+    assert!(skipped(&report, "f.txt"), "{:?}", report.skipped);
+
+    // The source of a two-way job is a target too.
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(outside(&f).join("f.txt"), "precious", 500);
+    symlink(outside(&f), f.src("d")).unwrap();
+    write(f.dst("d/f.txt"), "from destination", 1000);
+    let report = f.run();
+    assert_eq!(read(outside(&f).join("f.txt")), "precious");
+    assert!(skipped(&report, "d/f.txt"), "{:?}", report.skipped);
+}
+
+/// H6. On a file system that ignores case the delete would remove the file
+/// just written. No such file system is needed to see it in the plan.
+#[test]
+fn a_plan_never_writes_and_deletes_names_differing_only_by_case() {
+    use twinkeep_core::plan::{one_way, Action};
+    use twinkeep_core::scan::{Entry, Tree};
+
+    let entry = |is_dir| Entry {
+        is_dir,
+        size: 1,
+        mtime_ms: 1_000_000,
+    };
+    let tree = |dir: &str, file: &str| -> Tree {
+        [
+            (dir.to_string(), entry(true)),
+            (format!("{dir}/{file}"), entry(false)),
+        ]
+        .into()
+    };
+    let plan = one_way(&tree("photos", "A.txt"), &tree("Photos", "a.txt"), true);
+    let deletes: Vec<_> = plan
+        .actions
+        .iter()
+        .filter(|a| matches!(a, Action::Delete { .. }))
+        .collect();
+    assert!(deletes.is_empty(), "{deletes:?}");
+    assert_eq!(plan.skipped.len(), 2, "{:?}", plan.skipped);
+}
+
+/// H6.
+#[test]
+fn a_case_only_rename_is_carried_over_as_a_rename() {
+    // One-way: a file, and a folder with a file also renamed inside it.
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "a", 1000);
+    write(f.src("Photos/one.jpg"), "1", 1000);
+    write(f.src("Photos/two.jpg"), "2", 1000);
+    f.run();
+    fs::rename(f.src("a.txt"), f.src("A.txt")).unwrap();
+    fs::rename(f.src("Photos"), f.src("photos")).unwrap();
+    fs::rename(f.src("photos/one.jpg"), f.src("photos/ONE.jpg")).unwrap();
+    let report = f.run();
+    assert_eq!(report.planned, vec![], "nothing to copy or delete");
+    assert_eq!(names_in(&f.job.destination), ["A.txt", "photos"]);
+    assert_eq!(names_in(&f.dst("photos")), ["ONE.jpg", "two.jpg"]);
+
+    // Two-way, renamed on either side, one of them edited as well.
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src("a.txt"), "a", 1000);
+    write(f.src("b.txt"), "b", 1000);
+    f.run();
+    fs::rename(f.src("a.txt"), f.src("A.txt")).unwrap();
+    write(f.src("A.txt"), "a edited", 2000);
+    fs::rename(f.dst("b.txt"), f.dst("B.txt")).unwrap();
+    let report = f.run();
+    assert_eq!((report.files_updated, report.files_deleted), (1, 0));
+    assert_eq!(report.conflicts, Vec::<String>::new());
+    for side in [&f.job.source, &f.job.destination] {
+        assert_eq!(names_in(side), ["A.txt", "B.txt"]);
+        assert_eq!(read(side.join("A.txt")), "a edited");
+    }
+    assert_eq!(f.run().planned, vec![], "the record has the new names");
+}
+
+/// Guard for H6: two such names are two files where the system says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn names_differing_only_by_case_still_sync_where_they_can() {
+    let f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "small", 1000);
+    write(f.src("A.txt"), "capital", 1000);
+    f.run();
+    assert_eq!(read(f.dst("a.txt")), "small");
+    assert_eq!(read(f.dst("A.txt")), "capital");
+    fs::remove_file(f.src("a.txt")).unwrap();
+    f.run();
+    assert_eq!(names_in(&f.job.destination), ["A.txt"]);
+}

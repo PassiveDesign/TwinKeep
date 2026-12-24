@@ -172,3 +172,44 @@ fn a_realtime_job_recovers_when_its_source_appears_later() {
     assert_eq!(seen[0], Seen::Finished { ok: false });
     assert!(seen.contains(&Seen::Finished { ok: true }));
 }
+
+/// H5. A watch follows the folder, not the path.
+#[cfg(unix)]
+#[test]
+fn a_replaced_source_folder_is_watched_again() {
+    for renamed_away in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let job = realtime_job(&root);
+        fs::create_dir(&job.source).unwrap();
+        fs::create_dir(&job.destination).unwrap();
+        fs::write(job.source.join("one.txt"), "1").unwrap();
+
+        let backoff = Backoff {
+            first: Duration::from_millis(300),
+            max: Duration::from_millis(300),
+        };
+        let (source, destination) = (job.source.clone(), job.destination.clone());
+        with_runner(job, backoff, |_| {
+            let arrives = |name: &str| {
+                wait_for(name, Duration::from_secs(10), || {
+                    destination.join(name).exists()
+                })
+            };
+            arrives("one.txt");
+            if renamed_away {
+                fs::rename(&source, root.join("src-old")).unwrap();
+            } else {
+                fs::remove_dir_all(&source).unwrap();
+            }
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("three.txt"), "3").unwrap();
+            arrives("three.txt");
+            // Let any run already due finish, so only a live watch can
+            // bring the next file across.
+            thread::sleep(Duration::from_secs(2));
+            fs::write(source.join("four.txt"), "4").unwrap();
+            arrives("four.txt");
+        });
+    }
+}
