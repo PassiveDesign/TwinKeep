@@ -412,7 +412,9 @@ nothing else changes the destination, so it is checked and renewed:
   `snapshot.full_scan_hours` (24 by default).
 - Before each use, the top level of the destination is listed, which is one
   quick call, and must match. This catches a wiped or swapped drive.
-- A run that had any error reads the destination in full next time.
+- A run that had any error reads the destination in full next time. So does
+  one that wrote to a name the destination also has in another case, as when
+  renaming only the case of a folder was refused.
 - A run you start by hand in the app, and `sync --full-scan`, read it in full.
 - Changing the job's destination or exclusions starts a new picture.
 

@@ -322,9 +322,11 @@ pub fn run_job_with(
         snapshot::forget(state_dir, &job.name);
     } else {
         // Look again at just the paths this run touched, then remember the
-        // result. After any failure the next run walks the destination.
+        // result. After any failure, or a clash of names that differ only by
+        // case, the next run walks the destination.
         snapshot::refresh(&mut destination, &job.destination, &plan);
-        let trusted = report.errors.is_empty().then_some(scanned_at);
+        let trusted = (report.errors.is_empty() && !snapshot::has_case_clash(&destination, &plan))
+            .then_some(scanned_at);
         if let Err(e) = snapshot::save(&snapshot_file, job, &destination, trusted) {
             log::warn!("could not save the destination snapshot: {e:#}");
             snapshot::forget(state_dir, &job.name);

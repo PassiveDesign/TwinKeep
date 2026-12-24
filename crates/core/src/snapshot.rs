@@ -13,10 +13,12 @@
 //!   than the job's `full_scan_hours`;
 //! - before each use, the top level of the destination is listed (one cheap
 //!   call) and must match, which catches a wiped or swapped drive;
-//! - a run that had any failure walks the destination in full next time;
+//! - a run that had any failure walks the destination in full next time,
+//!   as does one that wrote to a name the destination also has in another
+//!   case;
 //! - a run started by hand walks it in full.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::job::Job;
 use crate::plan::{Action, Plan};
-use crate::scan::{Entry, Filter, Tree};
+use crate::scan::{fold_case, Entry, Filter, Tree};
 
 const VERSION: u32 = 1;
 
@@ -146,6 +148,28 @@ pub fn refresh(tree: &mut Tree, destination: &Path, plan: &Plan) {
             }
         }
     }
+}
+
+/// Whether the plan wrote to a name the refreshed tree also has in another
+/// spelling, as when a case rename was refused. Where case is ignored those
+/// are one file, which `refresh` then finds under both, so the tree cannot
+/// be trusted.
+pub fn has_case_clash(tree: &Tree, plan: &Plan) -> bool {
+    let written: HashMap<String, &str> = plan
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::CreateDir { path, .. } | Action::Copy { path, .. } => {
+                Some((fold_case(path), path.as_str()))
+            }
+            Action::Delete { .. } => None,
+        })
+        .collect();
+    tree.keys().any(|path| {
+        written
+            .get(&fold_case(path))
+            .is_some_and(|name| name != path)
+    })
 }
 
 /// Saves the tree for the next run. `scanned_at` is when the destination
