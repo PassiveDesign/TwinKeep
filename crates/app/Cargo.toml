@@ -29,6 +29,3 @@ tauri-plugin-single-instance = "2"
 # portal for the start-up entry when running in a Flatpak sandbox.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -5,8 +5,6 @@
 //! background for as long as the app is open, including while the window is
 //! hidden in the tray.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod admin;
 mod autostart;
 

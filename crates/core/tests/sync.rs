@@ -807,49 +807,6 @@ fn a_run_with_failures_walks_the_destination_next_time() {
     );
 }
 
-// ------------------------------------------------------------ shadow copy
-
-/// A file another program holds open for itself alone is copied through a
-/// shadow copy. This needs administrator rights, so it only insists on a
-/// result where `TWINKEEP_REQUIRE_VSS` says the rights are there.
-#[cfg(windows)]
-#[test]
-fn a_file_locked_by_another_program_is_copied_through_a_shadow_copy() {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    let mut f = Fixture::new(SyncMode::OneWay);
-    write(f.src("free.txt"), "free", 1000);
-    write(f.src("locked.db"), "held by another program", 1000);
-    // Share mode 0: nobody else may open the file while this handle lives.
-    let _held = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .share_mode(0)
-        .open(f.src("locked.db"))
-        .unwrap();
-
-    // Without the option the file fails, and says why.
-    let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
-    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-    assert!(f.dst("free.txt").exists());
-    assert!(!f.dst("locked.db").exists());
-
-    f.job.shadow_copy = true;
-    let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
-    if std::env::var_os("TWINKEEP_REQUIRE_VSS").is_none() && !report.errors.is_empty() {
-        let why = &report.errors[0].1;
-        assert!(why.contains("shadow copy could not be used"), "{why}");
-        eprintln!("skipping the rest: {why}");
-        return;
-    }
-    assert_eq!(report.errors, vec![], "the shadow copy should have worked");
-    assert_eq!(report.shadow_copied, 1);
-    assert_eq!(
-        fs::read_to_string(f.dst("locked.db")).unwrap(),
-        "held by another program"
-    );
-}
-
 #[test]
 fn a_run_reports_its_progress() {
     use std::cell::RefCell;

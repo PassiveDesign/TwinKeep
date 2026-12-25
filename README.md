@@ -16,7 +16,6 @@ and tray icon, and a command line tool. They share the same jobs.
 | Old revisions | Optionally **archived** when a file is overwritten or deleted, with an optional retention period |
 | Verification | Optionally read each copy back and compare its **checksum** with the source |
 | Destination snapshot | One-way jobs can **remember what is in the destination** instead of reading through it on every run, for large folders and network shares |
-| Files in use | On Windows, a file locked by another program can be copied from a **shadow copy** |
 | Files already in place | A job's **first run compares contents** where only the times differ, so files already in the destination are not copied again. **Compare contents** does this on every run |
 | Deletions | Carried across by default; can be turned off. A **deletion limit** stops a run that would delete too much of a side |
 | Bandwidth | An optional **limit** on how fast a job copies |
@@ -34,8 +33,6 @@ are the `[settings]` table of the config file.
 | Open TwinKeep at start-up | Starts the app hidden in the tray when you sign in |
 | Jobs running at the same time | When more jobs than this are due, the rest wait. Default 2 |
 | Run jobs at low priority | Syncing gives way to other programs for the processor and the disk |
-| Wake the computer for scheduled jobs | Windows. Wakes the computer from sleep for daily and cron jobs |
-| Run as administrator | Windows. Starts the app with administrator rights |
 
 ## Desktop app
 
@@ -112,10 +109,6 @@ Around the list:
 - Starting the app a second time brings the first window forward, so the same
   jobs never run twice at once.
 
-On Windows, download it as described under [Windows](#windows) and
-double-click `twinkeep-desktop.exe`. It needs the WebView2 runtime, which
-is part of Windows 11 and of up-to-date Windows 10.
-
 The app is set in IBM Plex Sans, with JetBrains Mono for paths, times and
 figures. Light and dark are the same layout: light is a paper ground with
 hairlines where dark is graphite, and each colourway has a darker form of
@@ -154,55 +147,16 @@ twinkeep job export jobs.toml       # save every job to a file
 twinkeep job import jobs.toml       # add the jobs from a file, turned off
 ```
 
-Add `--verify` to `job add` to check every copy by checksum, `--snapshot` to
-remember the destination between runs, and, on Windows, `--shadow-copy` to
-copy locked files through a shadow copy. `--include <glob>` syncs only matching
+Add `--verify` to `job add` to check every copy by checksum, and `--snapshot` to
+remember the destination between runs. `--include <glob>` syncs only matching
 files, `--compare-contents` checks contents when only times differ,
 `--max-delete-percent 50` stops a run that would delete more than half a side's
 files, and `--bandwidth-limit 5000` copies at most 5,000 KB/s.
 `sync --full-scan` reads through the destination even when the job keeps a
 snapshot.
 
-### Windows
-
-Every run of the CI workflow builds two downloads. Open the latest run under
-the repo's **Actions** tab and look in its **Artifacts** section.
-
-- **`twinkeep-windows-installer`** holds `TwinKeep_<version>_x64-setup.exe`.
-  It installs the app for the current user without needing administrator
-  rights, adds a Start menu entry and an uninstaller, and puts the command
-  line tool `twinkeep.exe` in the same folder. The installer is not
-  code-signed, so Windows SmartScreen will warn the first time: choose
-  **More info**, then **Run anyway**.
-- **`twinkeep-windows-x64`** holds the two programs on their own, to run
-  without installing: `twinkeep-desktop.exe` (the app) and
-  `twinkeep.exe` (the command line tool).
-
-To build the installer yourself on Windows, from `crates/app`:
-`cargo build --release -p twinkeep` then
-`npx @tauri-apps/cli@2 build --bundles nsis --config tauri.installer.conf.json`.
-
-For the command line, in PowerShell from the folder holding `twinkeep.exe`:
-
-```powershell
-# A one-way backup you run by hand, keeping old revisions
-.\twinkeep.exe job add documents `
-    --source "$HOME\Documents" --destination "D:\Backups\Documents" --archive
-
-.\twinkeep.exe sync documents --dry-run   # show what would happen
-.\twinkeep.exe sync documents             # run once now
-
-# A real-time two-way sync to a network share
-.\twinkeep.exe job add projects `
-    --source "C:\Projects" --destination "\\nas\share\Projects" `
-    --mode two-way --realtime --rescan 300
-
-.\twinkeep.exe run                        # keep triggered jobs running; Ctrl-C stops
-```
-
-The destination can be a local folder, a mapped drive (`Z:\backups`) or a UNC
-path (`\\nas\backups\documents`). The destination folder itself is created if
-missing, but the folder above it must already exist.
+The destination folder itself is created if missing, but the folder above it
+must already exist.
 
 ### Linux (Flatpak)
 
@@ -240,15 +194,11 @@ How the Flatpak differs from a plain build:
   off WebKit's DMA-BUF renderer for this app:
   `flatpak override --user --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 io.github.PassiveDesign.TwinKeep`.
 
-Options that only work on Windows (waking for scheduled jobs, running as
-administrator, shadow copies) are left out of the app and the command line on
-other systems.
-
 ## Config file
 
 Jobs live in a TOML file in the per-user config folder
-(`~/.config/twinkeep/config.toml` on Linux, `%APPDATA%\TwinKeep\config\config.toml`
-on Windows, `~/Library/Application Support/TwinKeep/config.toml` on macOS).
+(`~/.config/twinkeep/config.toml` on Linux,
+`~/Library/Application Support/TwinKeep/config.toml` on macOS).
 Pass `--config <file>` or set `TWINKEEP_CONFIG` to use another. The CLI
 writes it, and it can be edited by hand:
 
@@ -259,8 +209,6 @@ colourway = "classic"            # or "forest", "ocean", "ember", "violet", "mon
 start_at_login = false           # open the desktop app when you sign in
 max_parallel_jobs = 2            # 1 to 16
 low_priority = false
-wake_for_schedules = false       # Windows only
-run_as_admin = false             # Windows only, desktop app only
 
 [[jobs]]
 name = "documents"
@@ -270,7 +218,6 @@ mode = "one-way"                 # or "two-way"
 copy = "delta"                   # or "whole-file"
 propagate_deletes = true
 verify = true                    # check each copy against the source by checksum
-shadow_copy = true               # Windows: copy locked files from a shadow copy
 compare_contents = false         # compare contents when only times differ
 max_delete_percent = 50          # optional: stop before deleting more than this
 bandwidth_limit_kbps = 5000      # optional: most KB per second copied
@@ -423,18 +370,6 @@ something else is not put right until the next full read. Two-way jobs
 cannot use a snapshot, because they have to see changes on both sides. The
 picture is kept beside the job's other state, in `state/<job>.snapshot.json`.
 
-**Shadow copies (Windows).** Windows will not let a file be read while
-another program holds it open for itself alone, such as a mail store or an
-open database. With `shadow_copy` on, when a copy fails for that reason the
-job asks Windows for a shadow copy of the drive (a frozen picture of it) and
-copies the file from there. One is made only when a file is actually locked,
-at most once per drive per run, and it is deleted when the run ends. A shadow
-copy left behind by a crash is deleted the next time one is needed. Making
-one needs administrator rights, so turn on "Run as administrator" too.
-Without them the file fails as before, with a message saying why. It works
-for local drives, not network shares, and it helps with reading a locked
-file, not with replacing one that is locked on the other side.
-
 **Logs.** Each job has a log file in a `logs` folder beside the config file,
 one JSON object per line. Runs that changed files, runs that failed, and runs
 started by hand are logged, with a line for each top-level subfolder where
@@ -451,25 +386,8 @@ The app and the command line tool never run the same job at once; the second
 waits. They coordinate through `state/<job>.lock`, which is empty and can
 stay.
 
-**Low priority.** On Windows the thread doing a run enters background mode,
-which lowers its processor, disk and memory priority together and leaves the
-window responsive. On Linux the thread's niceness is raised and its disk I/O
-put in the lowest best-effort class. It is not available on macOS.
-
-**Waking the computer (Windows).** For a job on a daily time or cron
-schedule, a wake timer is set for one minute before the run, and the system
-is held awake until the run ends. Timer jobs ("every N minutes") and
-real-time jobs do not wake the computer. It needs TwinKeep left running
-(the tray is enough) and "Allow wake timers" enabled in the Windows power
-plan. It wakes from sleep, and from hibernate where the hardware allows, but
-cannot start a computer that is shut down.
-
-**Run as administrator (Windows).** With this on, the app restarts itself
-with administrator rights when it starts, which makes Windows show its
-permission prompt each time. If the prompt is declined the app carries on
-without and says so. An administrator session often cannot see drive letters
-mapped to network shares, so give such jobs `\\server\share` paths. The
-command line tool has no such setting: run it from an administrator prompt.
+**Low priority.** On Linux the niceness of the thread doing a run is raised and
+its disk I/O put in the lowest best-effort class. It is not available on macOS.
 
 **Safety checks.** A run refuses to start if the source or destination cannot
 be reached. It also refuses if a side that had files is now empty and deletes
@@ -496,7 +414,7 @@ crates/core   twinkeep-core: the engine, usable by any front end
   snapshot.rs   the remembered picture of a one-way job's destination
   compare.rs    comparing contents of files that differ only by time
   catalogue.rs  the catalogue of a job's source folder
-  shadow.rs     reading locked files through a Windows shadow copy
+  shadow.rs     reading locked files through a shadow copy (no effect on supported systems)
   settings.rs   preferences that apply to every job
   platform.rs   low priority, wake timers and keep-awake, per operating system
   engine.rs     one full run of a job
@@ -504,7 +422,7 @@ crates/core   twinkeep-core: the engine, usable by any front end
 crates/cli    twinkeep: the command line front end
 crates/app    twinkeep-desktop: the desktop app (Tauri)
   src/main.rs   commands the window calls, background runner, tray icon
-  src/admin.rs  administrator rights on Windows
+  src/admin.rs  administrator rights (no effect on supported systems)
   src/autostart.rs  the start-up entry, through the portal in a Flatpak
   ui/           the window's page: plain HTML, CSS and JavaScript, no build step
   tests/ui.js   browser test of the page against a stand-in backend
@@ -523,7 +441,6 @@ node crates/app/tests/ui.js                 # needs: npm install --no-save playw
 Not built yet:
 
 - Starting with the computer, and running as a background service.
-- Code-signing the installer, and publishing it as a GitHub release.
 - A full audit that compares every file on both sides by checksum.
 - Restoring a file from the archive through the app.
 - Cached block checksums, so delta copies need not read the destination.
