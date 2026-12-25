@@ -1,10 +1,14 @@
 //! Carries out a plan: creates folders, copies files, archives old
 //! revisions, deletes. One file failing does not stop the rest.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use filetime::FileTime;
 
@@ -12,10 +16,106 @@ use crate::archive;
 use crate::job::{CopyMode, Job};
 use crate::plan::{Action, Plan, Side};
 use crate::progress::Tracker;
+use crate::scan::{Entry, Tree};
 use crate::shadow::Session;
 
 /// Block size for delta copies.
 pub const DELTA_BLOCK: usize = 128 * 1024;
+
+/// What the scan at the start of the run saw on each side.
+#[derive(Clone, Copy)]
+pub(crate) struct Seen<'a> {
+    pub source: &'a Tree,
+    pub destination: &'a Tree,
+}
+
+impl<'a> Seen<'a> {
+    fn get(&self, side: Side, rel: &str) -> Option<&'a Entry> {
+        match side {
+            Side::Source => self.source.get(rel),
+            Side::Destination => self.destination.get(rel),
+        }
+    }
+}
+
+/// Why a path was deliberately not touched. Travels inside an `io::Error`
+/// and ends up in `Report::skipped` instead of `Report::errors`.
+#[derive(Debug)]
+struct LeftAlone(&'static str);
+
+impl fmt::Display for LeftAlone {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for LeftAlone {}
+
+fn left_alone(why: &'static str) -> io::Error {
+    io::Error::other(LeftAlone(why))
+}
+
+const CHANGED: &str = "changed while the job was running, so it was left for the next run";
+const LINKED: &str = "is a symlink or is inside one, and symlinks are not followed";
+
+/// Fails if `rel`, or any folder above it below `root`, is a symlink. The
+/// root itself may be one.
+pub(crate) fn clear_of_links(root: &Path, rel: &str) -> io::Result<()> {
+    let mut path = root.to_path_buf();
+    for part in rel.split('/') {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(left_alone(LINKED)),
+            Ok(_) => {}
+            // Nothing there, or it cannot be read: the step itself will say.
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
+/// Fails if the file now at `file` is not the one the scan saw. Nothing
+/// there is fine, as nothing can be lost. A folder there is let through:
+/// putting a file in its place fails by itself, and is an error.
+fn unchanged(file: &Path, seen: Option<&Entry>) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let now = Entry::from_metadata(&meta);
+    if now.is_dir || seen.is_some_and(|seen| seen.matches(&now, 0)) {
+        return Ok(());
+    }
+    Err(left_alone(CHANGED))
+}
+
+/// A name for a temporary file beside `file` that no other run is using. It
+/// is short, so a file with a very long name can have one too.
+pub(crate) fn temp_name(file: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    file.with_file_name(format!(
+        ".tk-{:x}-{nanos:x}-{:x}{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        crate::TEMP_SUFFIX
+    ))
+}
+
+/// Creates an empty temporary file beside `file`, never reusing one.
+fn reserve_temp(file: &Path) -> io::Result<PathBuf> {
+    loop {
+        let tmp = temp_name(file);
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(_) => return Ok(tmp),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
 
 /// What a run did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,8 +142,8 @@ pub struct Report {
     pub transfers: Vec<Transfer>,
     /// Total size of the files copied.
     pub bytes_copied: u64,
-    /// Bytes actually written to do it. Lower than `bytes_copied` when delta
-    /// copies found unchanged blocks.
+    /// Bytes taken from the source to do it. Lower than `bytes_copied` when
+    /// delta copies found unchanged blocks.
     pub bytes_written: u64,
     /// Files changed on both sides, where the newer one won.
     pub conflicts: Vec<String>,
@@ -164,7 +264,21 @@ pub fn execute_tracked(
     tracker: &mut Tracker,
 ) {
     let mut shadows = Session::new(job.shadow_copy);
-    run_plan(job, plan, stamp, report, &mut shadows, tracker);
+    run_plan(job, plan, stamp, None, report, &mut shadows, tracker);
+}
+
+/// As `execute_tracked`, leaving alone any target that is no longer what
+/// the scan in `seen` found.
+pub(crate) fn execute_seen(
+    job: &Job,
+    plan: &Plan,
+    stamp: &str,
+    seen: Seen,
+    report: &mut Report,
+    tracker: &mut Tracker,
+) {
+    let mut shadows = Session::new(job.shadow_copy);
+    run_plan(job, plan, stamp, Some(seen), report, &mut shadows, tracker);
 }
 
 /// As `execute`, with the shadow copies to use supplied by the caller.
@@ -175,13 +289,22 @@ pub fn execute_with(
     report: &mut Report,
     shadows: &mut Session,
 ) {
-    run_plan(job, plan, stamp, report, shadows, &mut Tracker::none());
+    run_plan(
+        job,
+        plan,
+        stamp,
+        None,
+        report,
+        shadows,
+        &mut Tracker::none(),
+    );
 }
 
 fn run_plan(
     job: &Job,
     plan: &Plan,
     stamp: &str,
+    seen: Option<Seen>,
     report: &mut Report,
     shadows: &mut Session,
     tracker: &mut Tracker,
@@ -201,7 +324,7 @@ fn run_plan(
             report.files_deleted + report.dirs_deleted,
             report.errors.len(),
         );
-        run_action(job, action, stamp, report, shadows, tracker);
+        run_action(job, action, stamp, seen, report, shadows, tracker);
         tracker.end();
         let tally = FolderTally {
             created: report.files_created + report.dirs_created - before.0,
@@ -229,6 +352,7 @@ fn run_action(
     job: &Job,
     action: &Action,
     stamp: &str,
+    seen: Option<Seen>,
     report: &mut Report,
     shadows: &mut Session,
     tracker: &mut Tracker,
@@ -242,17 +366,25 @@ fn run_action(
     let (path, result) = match action {
         Action::CreateDir { side, path } => (
             path,
-            fs::create_dir_all(root(*side).join(path)).map(|()| report.dirs_created += 1),
+            clear_of_links(root(*side), path)
+                .and_then(|()| fs::create_dir_all(root(*side).join(path)))
+                .map(|()| report.dirs_created += 1),
         ),
         Action::Copy { to, path, conflict } => (
             path,
-            copy(job, *to, path, *conflict, stamp, report, shadows, tracker),
+            copy(
+                job, *to, path, *conflict, stamp, seen, report, shadows, tracker,
+            ),
         ),
         Action::Delete {
             side,
             path,
             is_dir: true,
         } => {
+            if let Err(e) = clear_of_links(root(*side), path) {
+                report.skipped.push((path.clone(), e.to_string()));
+                return;
+            }
             // Fails when something is still inside, which is right: the
             // folder holds files this run did not delete.
             if fs::remove_dir(root(*side).join(path)).is_ok() {
@@ -264,10 +396,18 @@ fn run_action(
             side,
             path,
             is_dir: false,
-        } => (path, delete(job, root(*side), path, stamp, report)),
+        } => (
+            path,
+            delete(job, *side, root(*side), path, stamp, seen, report),
+        ),
     };
     if let Err(e) = result {
-        report.errors.push((path.clone(), e.to_string()));
+        let item = (path.clone(), e.to_string());
+        if e.get_ref().is_some_and(|inner| inner.is::<LeftAlone>()) {
+            report.skipped.push(item);
+        } else {
+            report.errors.push(item);
+        }
     }
 }
 
@@ -278,6 +418,7 @@ fn copy(
     rel: &str,
     conflict: bool,
     stamp: &str,
+    seen: Option<Seen>,
     report: &mut Report,
     shadows: &mut Session,
     tracker: &mut Tracker,
@@ -286,8 +427,10 @@ fn copy(
         Side::Destination => &job.source,
         Side::Source => &job.destination,
     };
+    // A link is not read through either.
+    clear_of_links(from_root, rel)?;
     let src = from_root.join(rel);
-    match copy_from(job, to, rel, &src, conflict, stamp, report, tracker) {
+    match copy_from(job, to, rel, &src, conflict, stamp, seen, report, tracker) {
         // The file is locked by another program. Read it from a shadow copy
         // of its volume instead, if the job allows and one can be made.
         Err(error) if shadows.wants(&error) => {
@@ -296,7 +439,9 @@ fn copy(
                     "the file is in use by another program ({error}), and a shadow copy could not be used: {why}"
                 ))
             })?;
-            copy_from(job, to, rel, &frozen, conflict, stamp, report, tracker)?;
+            copy_from(
+                job, to, rel, &frozen, conflict, stamp, seen, report, tracker,
+            )?;
             report.shadow_copied += 1;
             Ok(())
         }
@@ -314,6 +459,7 @@ fn copy_from(
     src: &Path,
     conflict: bool,
     stamp: &str,
+    seen: Option<Seen>,
     report: &mut Report,
     tracker: &mut Tracker,
 ) -> io::Result<()> {
@@ -325,6 +471,12 @@ fn copy_from(
     // Find out that the file cannot be read before anything is moved aside
     // to make room for it.
     drop(File::open(src)?);
+    clear_of_links(to_root, rel)?;
+    // What the scan saw at the target, when this run has a scan to go by.
+    let scanned = seen.map(|seen| seen.get(to, rel));
+    if let Some(entry) = scanned {
+        unchanged(&dst, entry)?;
+    }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -353,33 +505,45 @@ fn copy_from(
     }
 
     // With verify on, a copy that does not match the source is an error.
-    // A whole-file copy is checked before it replaces the target. A delta
-    // copy is checked in place and redone as a whole-file copy if it is off.
+    // Either kind of copy is checked before it replaces the target, and a
+    // delta copy that is off is redone as a whole-file copy.
+    let mismatch = Cell::new(false);
     let check = |copy: &Path| -> io::Result<()> {
         if job.verify && checksum(src)? != checksum(copy)? {
             let now = fs::metadata(src)?;
             let moved =
                 now.len() != src_meta.len() || FileTime::from_last_modification_time(&now) != mtime;
+            mismatch.set(true);
             return Err(io::Error::other(if moved {
                 "the file changed while it was being copied; it will be copied again on the next run"
             } else {
                 "checksum mismatch: the copy does not match the source"
             }));
         }
-        Ok(())
+        // The copy may have taken hours. Look again before replacing.
+        clear_of_links(to_root, rel)?;
+        match scanned {
+            // If the old file was moved aside, nothing should be there now.
+            Some(entry) => unchanged(&dst, entry.filter(|_| base)),
+            None => Ok(()),
+        }
     };
     let mut written = 0;
     let mut done = false;
     if base && delta {
-        written = delta_copy_with(src, &dst, &mut |bytes| tracker.bytes(bytes))?;
-        done = check(&dst).is_ok();
+        match delta_beside(src, &dst, mtime, &check, &mut |bytes| tracker.bytes(bytes)) {
+            Ok(bytes) => {
+                written = bytes;
+                done = true;
+            }
+            // It did not match the source: do it again as a whole file.
+            Err(_) if mismatch.get() => {}
+            Err(e) => return Err(e),
+        }
     }
     if !done {
-        written += whole_copy(src, &dst, mtime, &check, &mut |bytes| tracker.bytes(bytes))?;
+        written = whole_copy(src, &dst, mtime, &check, &mut |bytes| tracker.bytes(bytes))?;
     }
-    // The time is set last, so a copy that failed part way still looks
-    // different from the source and is redone on the next run.
-    filetime::set_file_mtime(&dst, mtime)?;
     if job.verify {
         report.verified += 1;
     }
@@ -413,23 +577,19 @@ fn conflict_name(file: &Path, stamp: &str) -> PathBuf {
     file.with_file_name(name)
 }
 
-/// Copies to a temporary file beside the target, then renames it into place,
-/// so the target is never seen half written.
-/// `check` sees the temporary file before it replaces anything.
-fn whole_copy(
-    src: &Path,
+/// Has `fill` write a temporary file beside `dst`, then renames it into
+/// place, so `dst` is never seen half written, whenever the run stops.
+/// `check` sees the temporary file just before it replaces anything.
+fn build_beside(
     dst: &Path,
     mtime: FileTime,
     check: &dyn Fn(&Path) -> io::Result<()>,
-    copied: &mut dyn FnMut(u64),
+    fill: &mut dyn FnMut(&Path) -> io::Result<u64>,
 ) -> io::Result<u64> {
-    let mut name = std::ffi::OsString::from(".");
-    name.push(dst.file_name().unwrap_or_default());
-    name.push(crate::TEMP_SUFFIX);
-    let tmp = dst.with_file_name(name);
-    let result = copy_contents(src, &tmp, copied).and_then(|bytes| {
-        check(&tmp)?;
+    let tmp = reserve_temp(dst)?;
+    let result = fill(&tmp).and_then(|bytes| {
         filetime::set_file_mtime(&tmp, mtime)?;
+        check(&tmp)?;
         fs::rename(&tmp, dst)?;
         Ok(bytes)
     });
@@ -437,6 +597,35 @@ fn whole_copy(
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+fn whole_copy(
+    src: &Path,
+    dst: &Path,
+    mtime: FileTime,
+    check: &dyn Fn(&Path) -> io::Result<()>,
+    copied: &mut dyn FnMut(u64),
+) -> io::Result<u64> {
+    build_beside(dst, mtime, check, &mut |tmp| {
+        copy_contents(src, tmp, copied)
+    })
+}
+
+/// Copies `dst` to a temporary file, brings that up to date with `src` by
+/// rewriting only the blocks that differ, and renames it into place.
+fn delta_beside(
+    src: &Path,
+    dst: &Path,
+    mtime: FileTime,
+    check: &dyn Fn(&Path) -> io::Result<()>,
+    read: &mut dyn FnMut(u64),
+) -> io::Result<u64> {
+    // A target that may not be written fails here, before a copy is made.
+    drop(OpenOptions::new().write(true).open(dst)?);
+    build_beside(dst, mtime, check, &mut |tmp| {
+        fs::copy(dst, tmp)?;
+        delta_copy_with(src, tmp, read)
+    })
 }
 
 /// Files up to this size are copied in one call to the system.
@@ -477,9 +666,8 @@ fn copy_contents(src: &Path, dst: &Path, copied: &mut dyn FnMut(u64)) -> io::Res
 /// Makes `dst` identical to `src` by rewriting only the blocks that differ.
 /// Returns the bytes written.
 ///
-/// The update is in place. If it is interrupted the file is left with a
-/// fresh modification time, so the next run sees it as different and
-/// finishes the job.
+/// The update is in place, so an interruption leaves a torn file. A run
+/// therefore only uses this on a temporary copy.
 pub fn delta_copy(src: &Path, dst: &Path) -> io::Result<u64> {
     delta_copy_with(src, dst, &mut |_| {})
 }
@@ -548,8 +736,23 @@ fn read_full(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
-fn delete(job: &Job, root: &Path, rel: &str, stamp: &str, report: &mut Report) -> io::Result<()> {
+fn delete(
+    job: &Job,
+    side: Side,
+    root: &Path,
+    rel: &str,
+    stamp: &str,
+    seen: Option<Seen>,
+    report: &mut Report,
+) -> io::Result<()> {
     let file = root.join(rel);
+    clear_of_links(root, rel)?;
+    if let Some(seen) = seen {
+        if file.is_dir() {
+            return Err(left_alone(CHANGED));
+        }
+        unchanged(&file, seen.get(side, rel))?;
+    }
     let result = if job.archive.enabled {
         let slot = archive::slot(&job.archive_root(root), stamp, rel)?;
         archive::move_in(&file, &slot).map(|()| report.archived += 1)

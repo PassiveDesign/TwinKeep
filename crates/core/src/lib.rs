@@ -16,6 +16,7 @@ pub mod migrate;
 pub mod plan;
 pub mod platform;
 pub mod progress;
+mod respell;
 pub mod runner;
 pub mod scan;
 pub mod settings;

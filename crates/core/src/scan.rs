@@ -51,6 +51,12 @@ impl Entry {
 /// The ordering puts a folder before everything inside it.
 pub type Tree = BTreeMap<String, Entry>;
 
+/// A path as a file system that ignores case would compare it. This is
+/// close to, not the same as, the rules of any one file system.
+pub(crate) fn fold_case(path: &str) -> String {
+    path.to_lowercase()
+}
+
 /// Whether a path belongs to TwinKeep itself and must never be synced.
 ///
 /// A folder from the earlier name counts too, so an old one inside a synced
