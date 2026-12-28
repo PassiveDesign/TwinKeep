@@ -1411,3 +1411,43 @@ fn a_renamed_job_keeps_its_records_and_a_deleted_one_forgets_them() {
     twinkeep_core::state::forget_job(&f.state, "renamed");
     assert!(twinkeep_core::compare::is_first_run(&f.state, &f.job));
 }
+
+#[test]
+fn a_stopped_run_leaves_the_rest_for_the_next_run() {
+    let mut fx = Fixture::new(SyncMode::OneWay);
+    // Runs of other tests share the stop requests, which go by job name.
+    fx.job.name = "stop-test".into();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(fx.src(name), name).unwrap();
+    }
+    // Asked to stop as soon as the first file is under way.
+    let report = twinkeep_core::run_job_with(&fx.job, &fx.state, RunOptions::default(), &|p| {
+        if p.done >= 1 || p.current.is_some() {
+            twinkeep_core::engine::request_stop("stop-test");
+        }
+    })
+    .unwrap();
+    assert!(report.stopped);
+    assert!(report.files_created < 3, "{report:?}");
+    assert!(report.summary().ends_with("stopped before the end"));
+
+    // The request does not carry over: the next run finishes the job.
+    let report = fx.run();
+    assert!(!report.stopped);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        assert_eq!(fs::read_to_string(fx.dst(name)).unwrap(), name);
+    }
+}
+
+#[test]
+fn a_stop_asked_for_before_the_run_changes_nothing() {
+    let mut fx = Fixture::new(SyncMode::OneWay);
+    fx.job.name = "stop-early-test".into();
+    fs::write(fx.src("a.txt"), "a").unwrap();
+    twinkeep_core::engine::request_stop("stop-early-test");
+    let report = fx.run();
+    assert!(report.stopped && report.changes() == 0);
+    assert!(!fx.dst("a.txt").exists());
+    assert!(!fx.run().stopped);
+    assert!(fx.dst("a.txt").exists());
+}

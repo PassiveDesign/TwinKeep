@@ -771,6 +771,21 @@ fn run_now(handle: AppHandle, app: Shared, name: String, force: bool) -> Result<
     Ok(())
 }
 
+/// Asks a running job to stop after the file it is on. The rest is left
+/// for the next run.
+#[tauri::command]
+fn stop_job(app: Shared, name: String) -> Result<(), String> {
+    let running = app
+        .lock()
+        .status
+        .get(&name)
+        .is_some_and(|status| status.running);
+    if running {
+        twinkeep_core::engine::request_stop(&name);
+    }
+    Ok(())
+}
+
 /// What a run would do, one line per action, without changing anything.
 #[tauri::command(async)]
 fn preview(app: Shared, name: String) -> Result<Vec<String>, String> {
@@ -1118,6 +1133,7 @@ fn main() {
             delete_job,
             set_enabled,
             run_now,
+            stop_job,
             preview,
             set_paused,
             job_log,

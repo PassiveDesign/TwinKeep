@@ -58,7 +58,10 @@ last six days and the next one). It shows:
 
 Click a job, or move with J and K, to show it in full underneath: its
 status, progress, buttons, log and settings. Keys: **N** new job, **E** edit,
-**R** run now, **V** preview, **C** catalogue, **P** pause or resume syncing.
+**R** run now, **S** stop a running job (it finishes the file it is on and
+leaves the rest for the next run), **V** preview, **C** catalogue, **P** pause
+or resume syncing. **Compact** shows one line per job, for long lists. A job is
+deleted from its editor.
 The bar along the bottom says how many jobs are running, how many need
 attention, and which runs next.
 
@@ -89,7 +92,7 @@ Around the list:
   with a line for each subfolder the run changed (such as
   `Photos: 3 created, 1 updated`), every file that failed, and can be filtered to errors only. Click a
   job to select it. Logs are kept on disk, so they survive a restart.
-- **Export** saves every job to a file, and **Import** adds the jobs from
+- **Export** (in Preferences, under Jobs) saves every job to a file, and **Import** adds the jobs from
   such a file (or from another computer's `config.toml`). Imported jobs
   arrive turned off so you can check their folders first. A job that is
   already there is left alone, and one that shares a name with a different

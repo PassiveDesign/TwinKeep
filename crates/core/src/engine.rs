@@ -63,6 +63,43 @@ fn lock_across_processes(state_dir: &Path, name: &str) -> Result<File> {
     Ok(file)
 }
 
+fn stop_requests() -> &'static Mutex<HashSet<String>> {
+    static STOPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    STOPS.get_or_init(Default::default)
+}
+
+/// Asks the run of the job named `name` that is under way, or waiting for
+/// its turn, to stop. It finishes the file it is on and leaves the rest for
+/// the next run. Meant for a job that is running: a request made when none
+/// is stops the next run before it changes anything.
+pub fn request_stop(name: &str) {
+    stop_requests()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(name.to_lowercase());
+}
+
+/// Whether the job named `name` has been asked to stop.
+pub fn stop_requested(name: &str) -> bool {
+    stop_requests()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&name.to_lowercase())
+}
+
+/// Forgets a request to stop once the run it was for has ended, so the next
+/// run goes ahead.
+struct StopRequest<'a>(&'a str);
+
+impl Drop for StopRequest<'_> {
+    fn drop(&mut self) {
+        stop_requests()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.0.to_lowercase());
+    }
+}
+
 static MAX_PARALLEL: AtomicUsize = AtomicUsize::new(2);
 static LOW_PRIORITY: AtomicBool = AtomicBool::new(false);
 
@@ -151,6 +188,8 @@ pub fn run_job_with(
         .transpose()?;
     // A preview changes nothing and is quick, so it does not queue.
     let _slot = (!options.dry_run).then(Slot::take);
+    // A stop asked for while the run waited for its turn still counts.
+    let _stop = (!options.dry_run).then(|| StopRequest(&job.name));
     let _low = if LOW_PRIORITY.load(Ordering::Relaxed) && !options.dry_run {
         LowPriority::enter()
             .inspect_err(|e| log::warn!("could not lower priority: {e}"))
@@ -300,6 +339,10 @@ pub fn run_job_with(
     if options.dry_run {
         return Ok(report);
     }
+    if stop_requested(&job.name) {
+        report.stopped = true;
+        return Ok(report);
+    }
     passed.clean_up();
 
     // A copy counts for the size of the file it reads, on top of the
@@ -336,8 +379,10 @@ pub fn run_job_with(
         // result. After any failure, or a clash of names that differ only by
         // case, the next run walks the destination.
         snapshot::refresh(&mut destination, &job.destination, &plan);
-        let trusted = (report.errors.is_empty() && !snapshot::has_case_clash(&destination, &plan))
-            .then_some(scanned_at);
+        let trusted = (report.errors.is_empty()
+            && !report.stopped
+            && !snapshot::has_case_clash(&destination, &plan))
+        .then_some(scanned_at);
         if let Err(e) = snapshot::save(&snapshot_file, job, &destination, trusted) {
             log::warn!("could not save the destination snapshot: {e:#}");
             snapshot::forget(state_dir, &job.name);
@@ -355,7 +400,7 @@ pub fn run_job_with(
         next.save(&state_file)?;
     }
 
-    if first_run && report.errors.is_empty() {
+    if first_run && report.errors.is_empty() && !report.stopped {
         if let Err(e) = compare::mark_set_up(state_dir, job) {
             log::warn!("could not record the job's first run: {e}");
         }

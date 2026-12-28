@@ -82,10 +82,12 @@ impl Entry {
                 }
                 let text = if report.changed_anything() || !report.errors.is_empty() {
                     report.summary()
+                } else if report.stopped {
+                    "Stopped before any change was made".to_string()
                 } else {
                     "Up to date".to_string()
                 };
-                let notable = report.changed_anything() || !details.is_empty();
+                let notable = report.changed_anything() || report.stopped || !details.is_empty();
                 (report.errors.is_empty(), text, details, notable)
             }
             Err(error) => (false, error.clone(), Vec::new(), true),
