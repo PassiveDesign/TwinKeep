@@ -47,6 +47,43 @@ impl Folders {
     }
 }
 
+/// The records a job keeps under its name beside the config: what a
+/// two-way job remembers, the destination snapshot and the first-run
+/// record. The catalogue and the log are kept apart.
+fn records(state_dir: &Path, job_name: &str) -> [PathBuf; 3] {
+    [
+        State::file(state_dir, job_name),
+        crate::snapshot::file(state_dir, job_name),
+        crate::compare::setup_file(state_dir, job_name),
+    ]
+}
+
+/// Deletes what a job remembered, so a later job of the same name starts
+/// afresh.
+pub fn forget_job(state_dir: &Path, job_name: &str) {
+    for file in records(state_dir, job_name) {
+        let _ = fs::remove_file(file);
+    }
+    crate::catalogue::forget(state_dir, job_name);
+}
+
+/// Carries what a job remembers over to its new name. Each record says
+/// which folders it is for, so one that no longer fits is ignored when read.
+pub fn rename_job(state_dir: &Path, old: &str, new: &str) {
+    crate::catalogue::rename(state_dir, old, new);
+    if old.to_lowercase() == new.to_lowercase() {
+        return; // The files are named in lower case, so they stay as they are.
+    }
+    for (from, to) in records(state_dir, old)
+        .into_iter()
+        .zip(records(state_dir, new))
+    {
+        if from.exists() {
+            let _ = fs::rename(from, to);
+        }
+    }
+}
+
 impl State {
     pub fn file(state_dir: &Path, job_name: &str) -> PathBuf {
         state_dir.join(format!("{}.json", job_name.to_lowercase()))
@@ -82,8 +119,8 @@ impl State {
             fs::create_dir_all(parent)?;
         }
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec(self)?)?;
-        fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+        crate::write_atomically(path, &tmp, &serde_json::to_vec(self)?)
+            .with_context(|| format!("writing {}", path.display()))?;
         Ok(())
     }
 

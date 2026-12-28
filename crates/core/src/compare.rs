@@ -14,7 +14,7 @@
 //! counts as a first run again.
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use filetime::FileTime;
@@ -32,7 +32,7 @@ struct SetUp {
     destination: PathBuf,
 }
 
-fn setup_file(state_dir: &Path, job_name: &str) -> PathBuf {
+pub(crate) fn setup_file(state_dir: &Path, job_name: &str) -> PathBuf {
     state_dir.join(format!("{}.setup.json", job_name.to_lowercase()))
 }
 
@@ -135,8 +135,8 @@ pub fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
     let mut left = vec![0u8; 256 * 1024];
     let mut right = vec![0u8; 256 * 1024];
     loop {
-        let n = read_full(&mut a, &mut left)?;
-        let m = read_full(&mut b, &mut right)?;
+        let n = crate::exec::read_full(&mut a, &mut left)?;
+        let m = crate::exec::read_full(&mut b, &mut right)?;
         if n != m || left[..n] != right[..m] {
             return Ok(false);
         }
@@ -144,17 +144,4 @@ pub fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
             return Ok(true);
         }
     }
-}
-
-fn read_full(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        match file.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(filled)
 }

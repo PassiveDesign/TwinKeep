@@ -21,6 +21,7 @@
 //!   schedule instead of the job stopping for good. The watch is also renewed
 //!   when a watched folder is replaced.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,15 +38,15 @@ use crate::config::Config;
 use crate::engine::{run_job_with, Report, RunOptions};
 use crate::exec::Transfer;
 use crate::job::{Job, SyncMode, Trigger};
-use crate::platform::{KeepAwake, WakeTimer};
+use crate::plan::{Action, Side};
 use crate::progress::Progress;
 use crate::scan::is_internal;
 
 const TICK: Duration = Duration::from_millis(200);
 
-/// How long before a scheduled run the computer is woken, to give disks and
-/// the network time to come back.
-const WAKE_LEAD: Duration = Duration::from_secs(60);
+/// How long after a run the file watcher's reports of the run's own
+/// changes are still expected to arrive.
+const ECHO_WINDOW: Duration = Duration::from_secs(3);
 
 /// Most stuck files named in one run's errors.
 const STUCK_NAMED: usize = 10;
@@ -124,72 +125,115 @@ pub fn run_all_with(
     }
     thread::scope(|scope| {
         for job in jobs {
-            scope.spawn(move || {
-                // Runs the job once. `before` is what the run before copied.
-                // Returns whether this run failed, and what it copied.
-                let run = |before: &[Transfer]| -> (bool, Vec<Transfer>) {
-                    on_event(Event::Started(job));
-                    let mut result =
-                        run_job_with(job, state_dir, RunOptions::default(), &|progress| {
-                            on_event(Event::Progress(job, progress))
-                        });
-                    if let Ok(report) = &mut result {
-                        flag_stuck(report, before);
-                    }
-                    on_event(Event::Finished(job, &result));
-                    match result {
-                        Ok(report) => (!report.errors.is_empty(), report.transfers),
-                        Err(_) => (true, Vec::new()),
-                    }
-                };
-                match &job.trigger {
-                    Trigger::Manual => {}
-                    Trigger::Interval { every_secs } => {
-                        interval(Duration::from_secs(*every_secs), stop, &run)
-                    }
-                    Trigger::Cron { expression } => {
-                        // Waking from sleep is a Windows feature. A config
-                        // brought over from Windows may still ask for it.
-                        let wake = cfg!(windows) && config.settings.wake_for_schedules;
-                        if let Err(e) = cron(job, expression, wake, stop, &run) {
-                            on_event(Event::Finished(job, &Err(e)));
-                        }
-                    }
-                    Trigger::Realtime {
-                        debounce_ms,
-                        rescan_secs,
-                    } => {
-                        let mut health = Health {
-                            job,
-                            backoff,
-                            on_event,
-                            failures: 0,
-                        };
-                        // `realtime` only returns an error when the watcher
-                        // cannot be set up or dies. Wait, then set it up again.
-                        while let Err(e) = realtime(
-                            job,
-                            Duration::from_millis(*debounce_ms),
-                            rescan_secs.map(Duration::from_secs),
-                            stop,
-                            &run,
-                            &mut health,
-                        ) {
-                            on_event(Event::Finished(job, &Err(e)));
-                            let retry_at = Instant::now() + health.failed();
-                            while Instant::now() < retry_at && !stopped(stop) {
-                                thread::sleep(TICK);
-                            }
-                            if stopped(stop) {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            scope.spawn(move || run_job_trigger(job, state_dir, stop, on_event, backoff));
         }
     });
     Ok(())
+}
+
+/// Keeps one job running on its trigger until `stop` is set. A job with a
+/// manual trigger returns at once. Front ends that start and stop jobs one
+/// at a time call this on a thread of its own per job.
+pub fn run_job_trigger(
+    job: &Job,
+    state_dir: &Path,
+    stop: &AtomicBool,
+    on_event: OnEvent,
+    backoff: Backoff,
+) {
+    // Runs the job once. `before` is what the run before copied.
+    let run = |before: &[Transfer]| -> Outcome {
+        on_event(Event::Started(job));
+        let mut result = run_job_with(job, state_dir, RunOptions::default(), &|progress| {
+            on_event(Event::Progress(job, progress))
+        });
+        if let Ok(report) = &mut result {
+            flag_stuck(report, before);
+        }
+        on_event(Event::Finished(job, &result));
+        match result {
+            Ok(report) => Outcome {
+                failed: !report.errors.is_empty(),
+                touched: touched(job, &report),
+                copied: report.transfers,
+            },
+            Err(_) => Outcome {
+                failed: true,
+                touched: HashSet::new(),
+                copied: Vec::new(),
+            },
+        }
+    };
+    match &job.trigger {
+        Trigger::Manual => {}
+        Trigger::Interval { every_secs } => interval(Duration::from_secs(*every_secs), stop, &run),
+        Trigger::Cron { expression } => {
+            if let Err(e) = cron(expression, stop, &run) {
+                on_event(Event::Finished(job, &Err(e)));
+            }
+        }
+        Trigger::Realtime {
+            debounce_ms,
+            rescan_secs,
+        } => {
+            let mut health = Health {
+                job,
+                backoff,
+                on_event,
+                failures: 0,
+            };
+            // `realtime` only returns an error when the watcher cannot be
+            // set up or dies. Wait, then set it up again.
+            while let Err(e) = realtime(
+                job,
+                Duration::from_millis(*debounce_ms),
+                rescan_secs.map(Duration::from_secs),
+                stop,
+                &run,
+                &mut health,
+            ) {
+                on_event(Event::Finished(job, &Err(e)));
+                let retry_at = Instant::now() + health.failed();
+                while Instant::now() < retry_at && !stopped(stop) {
+                    thread::sleep(TICK);
+                }
+                if stopped(stop) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// What one run of a job did, as the trigger loops need it.
+struct Outcome {
+    failed: bool,
+    /// Every file copied, for spotting copies that do not stick.
+    copied: Vec<Transfer>,
+    /// The paths the run wrote to or deleted, and the folders above them.
+    touched: HashSet<PathBuf>,
+}
+
+/// The paths a run changed, as the file watcher reports them.
+fn touched(job: &Job, report: &Report) -> HashSet<PathBuf> {
+    let mut paths = HashSet::new();
+    for action in &report.planned {
+        let (side, path) = match action {
+            Action::CreateDir { side, path } | Action::Delete { side, path, .. } => (*side, path),
+            Action::Copy { to, path, .. } => (*to, path),
+        };
+        let root = match side {
+            Side::Source => &job.source,
+            Side::Destination => &job.destination,
+        };
+        let mut path = root.join(path);
+        while path != *root && paths.insert(path.clone()) {
+            if !path.pop() {
+                break;
+            }
+        }
+    }
+    paths
 }
 
 /// A file copied in two runs in a row, unchanged in between, means the first
@@ -249,7 +293,7 @@ fn stopped(stop: &AtomicBool) -> bool {
     stop.load(Ordering::Relaxed)
 }
 
-type Run<'a> = &'a dyn Fn(&[Transfer]) -> (bool, Vec<Transfer>);
+type Run<'a> = &'a dyn Fn(&[Transfer]) -> Outcome;
 
 fn interval(every: Duration, stop: &AtomicBool, run: Run) {
     while !stopped(stop) {
@@ -261,34 +305,13 @@ fn interval(every: Duration, stop: &AtomicBool, run: Run) {
     }
 }
 
-/// Runs the job at each time on its schedule. With `wake` on, the computer
-/// is asked to wake from sleep shortly before each time, and is kept awake
-/// until that run ends.
-fn cron(job: &Job, expression: &str, wake: bool, stop: &AtomicBool, run: Run) -> Result<()> {
+/// Runs the job at each time on its schedule.
+fn cron(expression: &str, stop: &AtomicBool, run: Run) -> Result<()> {
     let schedule = cron::Schedule::from_str(expression)
         .with_context(|| format!("bad cron expression \"{expression}\""))?;
-    let mut warned = false;
     while !stopped(stop) {
         let Some(next) = schedule.upcoming(Local).next() else {
             return Ok(()); // The schedule has no more times.
-        };
-        // Held until the run starts. Dropping it cancels the wake.
-        let _timer = if wake {
-            let at = std::time::SystemTime::from(next)
-                .checked_sub(WAKE_LEAD)
-                .unwrap_or_else(std::time::SystemTime::now);
-            match WakeTimer::at(at) {
-                Ok(timer) => Some(timer),
-                Err(e) => {
-                    if !warned {
-                        log::warn!("[{}] cannot wake the computer for this job: {e}", job.name);
-                        warned = true;
-                    }
-                    None
-                }
-            }
-        } else {
-            None
         };
         // The clock is checked each tick, so a run that came due while the
         // computer slept starts as soon as it wakes.
@@ -298,7 +321,6 @@ fn cron(job: &Job, expression: &str, wake: bool, stop: &AtomicBool, run: Run) ->
             }
             thread::sleep(TICK);
         }
-        let _awake = if wake { KeepAwake::enter().ok() } else { None };
         run(&[]);
     }
     Ok(())
@@ -411,11 +433,17 @@ fn realtime(
     let mut hold: Option<Instant> = None;
     let mut copied_last: Vec<Transfer> = Vec::new();
     let mut last_run;
+    // What the last run changed. The watcher reports those changes too, and
+    // they are not a reason to run again.
+    let mut echo: (HashSet<PathBuf>, Instant) = (HashSet::new(), Instant::now());
 
-    let mut run_once = |hold: &mut Option<Instant>, health: &mut Health| {
-        let (failed, copied) = run(&copied_last);
-        copied_last = copied;
-        *hold = if failed {
+    let mut run_once = |hold: &mut Option<Instant>,
+                        health: &mut Health,
+                        echo: &mut (HashSet<PathBuf>, Instant)| {
+        let outcome = run(&copied_last);
+        copied_last = outcome.copied;
+        *echo = (outcome.touched, Instant::now() + ECHO_WINDOW);
+        *hold = if outcome.failed {
             Some(Instant::now() + health.failed())
         } else {
             health.failures = 0;
@@ -423,7 +451,7 @@ fn realtime(
         };
         Instant::now()
     };
-    last_run = run_once(&mut hold, health);
+    last_run = run_once(&mut hold, health, &mut echo);
 
     let mut lost = false;
     let mut next_check = Instant::now() + ROOT_CHECK;
@@ -436,7 +464,7 @@ fn realtime(
                     lost = true;
                     next_check = Instant::now();
                 }
-                is_relevant(job, &event)
+                is_relevant(job, &event) && !is_echo(job, &event, &echo)
             }
             Ok(Err(e)) => {
                 // Usually an overflow: changes were missed, so run to catch up.
@@ -477,10 +505,29 @@ fn realtime(
         };
         if due {
             pending = None;
-            last_run = run_once(&mut hold, health);
+            last_run = run_once(&mut hold, health, &mut echo);
         }
     }
     Ok(())
+}
+
+/// Whether an event only reports what the last run changed itself.
+/// The run's own temporary files and archive count as its changes too.
+fn is_echo(job: &Job, event: &notify::Event, echo: &(HashSet<PathBuf>, Instant)) -> bool {
+    let (paths, until) = echo;
+    Instant::now() < *until
+        && !event.paths.is_empty()
+        && event
+            .paths
+            .iter()
+            .all(|path| paths.contains(path) || is_internal_path(job, path))
+}
+
+/// Whether `path`, under one of the job's folders, belongs to TwinKeep.
+fn is_internal_path(job: &Job, path: &Path) -> bool {
+    path.strip_prefix(&job.source)
+        .or_else(|_| path.strip_prefix(&job.destination))
+        .is_ok_and(is_internal)
 }
 
 /// Whether a watcher event is a change to synced content.

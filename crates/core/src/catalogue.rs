@@ -131,6 +131,16 @@ pub fn save(state_dir: &Path, catalogue: &Catalogue) -> Result<()> {
     fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
 }
 
+/// Keeps a job's catalogue under the job's new name.
+pub fn rename(state_dir: &Path, old: &str, new: &str) {
+    if let Some(mut catalogue) = load(state_dir, old) {
+        catalogue.job = new.to_string();
+        if save(state_dir, &catalogue).is_ok() && file(state_dir, old) != file(state_dir, new) {
+            forget(state_dir, old);
+        }
+    }
+}
+
 pub fn forget(state_dir: &Path, job_name: &str) {
     let _ = fs::remove_file(file(state_dir, job_name));
 }

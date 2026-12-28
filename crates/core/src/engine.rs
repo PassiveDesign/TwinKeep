@@ -183,12 +183,12 @@ pub fn run_job_with(
     let filter = job.filter()?;
     let scan_destination = || -> Result<_> {
         if job.destination.is_dir() {
-            scan(&job.destination, &filter)
+            scan::scan_noting(&job.destination, &filter)
         } else {
             Ok(Default::default())
         }
     };
-    let scan_both = || -> Result<_> { Ok((scan(&job.source, &filter)?, scan_destination()?)) };
+    let scan_both = || -> Result<_> { Ok((scan(&job.source, &filter)?, scan_destination()?.0)) };
 
     // A one-way job may know what is in its destination without walking it.
     let snapshot_file = snapshot::file(state_dir, &job.name);
@@ -197,11 +197,16 @@ pub fn run_job_with(
     } else {
         None
     };
-    let mut source = scan(&job.source, &filter)?;
+    let (mut source, mut passed) = scan::scan_noting(&job.source, &filter)?;
     let used_snapshot = remembered.is_some();
     let (mut destination, scanned_at) = match remembered {
         Some((tree, scanned_at)) => (tree, scanned_at),
-        None => (scan_destination()?, snapshot::walked_now()),
+        None => {
+            let (tree, on_destination) = scan_destination()?;
+            passed.bad_names.extend(on_destination.bad_names);
+            passed.stale_temps.extend(on_destination.stale_temps);
+            (tree, snapshot::walked_now())
+        }
     };
 
     let two_way = job.mode == SyncMode::TwoWay;
@@ -282,7 +287,12 @@ pub fn run_job_with(
 
     let mut report = Report {
         planned: plan.actions.clone(),
-        skipped: plan.skipped.clone(),
+        skipped: plan
+            .skipped
+            .iter()
+            .cloned()
+            .chain(passed.skipped())
+            .collect(),
         used_snapshot,
         matched_by_content,
         ..Default::default()
@@ -290,6 +300,7 @@ pub fn run_job_with(
     if options.dry_run {
         return Ok(report);
     }
+    passed.clean_up();
 
     // A copy counts for the size of the file it reads, on top of the
     // fixed amount every action counts for.

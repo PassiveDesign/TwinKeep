@@ -37,9 +37,6 @@ let snapshot = {
   config_path: "",
   load_error: null,
   settings: null,
-  platform: "",
-  elevated: false,
-  admin_notice: null,
 };
 
 async function refresh() {
@@ -249,8 +246,6 @@ function render() {
     );
   }
 
-  $("banner-admin").textContent = snapshot.admin_notice ?? "";
-  $("banner-admin").hidden = !snapshot.admin_notice;
   renderPrefs();
 
   // The selected job follows a rename by keeping its place in the list.
@@ -496,7 +491,6 @@ function optionList(job) {
   if (!twoWay) {
     items.push([Boolean(job.snapshot?.enabled), job.snapshot?.enabled ? `Destination snapshot, full check every ${job.snapshot.full_scan_hours} hours` : "Destination snapshot"]);
   }
-  if (snapshot.platform === "windows") items.push([Boolean(job.shadow_copy), "Shadow copy"]);
   items.push([job.bandwidth_limit_kbps != null, job.bandwidth_limit_kbps != null ? `At most ${formatRate(job.bandwidth_limit_kbps)}` : "Bandwidth limit"]);
   return h("ul", { class: "flags" }, ...items.map(([on, text]) => h("li", { class: on ? "on" : "" }, text)));
 }
@@ -863,28 +857,12 @@ function renderPrefs() {
   if (!settings) return;
   applyLook(settings.theme, settings.colourway);
 
-  const windows = snapshot.platform === "windows";
   $("p-theme").value = settings.theme;
   // Leave the number alone while it is being typed.
   if (document.activeElement !== $("p-parallel")) $("p-parallel").value = settings.max_parallel_jobs;
   radio("colourway", settings.colourway);
   $("p-startup").checked = settings.start_at_login;
   $("p-low").checked = settings.low_priority;
-  $("p-wake").checked = settings.wake_for_schedules;
-  $("p-admin").checked = settings.run_as_admin;
-  // Windows-only preferences are left out elsewhere. Their values are kept,
-  // so a config brought over from Windows is saved back unchanged.
-  $("p-windows-head").hidden = !windows;
-  $("p-wake-section").hidden = !windows;
-  $("p-admin-section").hidden = !windows;
-  $("p-admin-state").textContent = snapshot.elevated
-    ? settings.run_as_admin
-      ? "TwinKeep is running as administrator."
-      : "TwinKeep is running as administrator now. It will start normally next time."
-    : settings.run_as_admin
-      ? "TwinKeep is not running as administrator yet."
-      : "";
-  $("p-admin-restart").hidden = !(windows && settings.run_as_admin && !snapshot.elevated);
 }
 
 async function savePrefs() {
@@ -902,8 +880,6 @@ async function savePrefs() {
     start_at_login: $("p-startup").checked,
     max_parallel_jobs: parallel,
     low_priority: $("p-low").checked,
-    wake_for_schedules: $("p-wake").checked,
-    run_as_admin: $("p-admin").checked,
   };
   try {
     await invoke("save_settings", { settings });
@@ -915,14 +891,6 @@ async function savePrefs() {
 }
 $("prefs").addEventListener("change", savePrefs);
 $("prefs").addEventListener("submit", (event) => event.preventDefault());
-$("p-admin-restart").addEventListener("click", async () => {
-  try {
-    await invoke("restart_as_admin");
-  } catch (problem) {
-    $("prefs-error").textContent = String(problem);
-    $("prefs-error").hidden = false;
-  }
-});
 
 // ---------------------------------------------------------------- dialogs
 
@@ -1289,7 +1257,6 @@ function syncEditorSections() {
   $("snapshot-two-way").hidden = !twoWay;
   $("snapshot-field").classList.toggle("off", twoWay);
   $("snapshot-options").hidden = twoWay || !$("f-snapshot").checked;
-  $("shadow-field").hidden = snapshot.platform !== "windows";
   $("f-rescan").disabled = !$("f-rescan-on").checked;
   schedulePreview();
 }
@@ -1323,7 +1290,6 @@ function openEditor(job) {
     $("f-verify").checked = Boolean(job.verify);
     $("f-snapshot").checked = Boolean(job.snapshot?.enabled);
     $("f-snapshot-hours").value = job.snapshot?.full_scan_hours ?? 24;
-    $("f-shadow").checked = Boolean(job.shadow_copy);
     $("f-exclude").value = (job.exclude ?? []).join("\n");
     $("f-include").value = (job.include ?? []).join("\n");
     $("f-compare").checked = Boolean(job.compare_contents);
@@ -1426,7 +1392,6 @@ function readEditor() {
         ? whole("f-snapshot-hours", "Hours between full checks")
         : 24,
     },
-    shadow_copy: $("f-shadow").checked && snapshot.platform === "windows",
     compare_contents: $("f-compare").checked,
     exclude: lines("f-exclude"),
     include: lines("f-include"),

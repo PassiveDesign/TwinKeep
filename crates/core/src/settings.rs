@@ -18,12 +18,6 @@ pub struct Settings {
     /// Run jobs at low CPU and disk priority, so syncing gives way to
     /// whatever else the computer is doing.
     pub low_priority: bool,
-    /// Wake the computer from sleep for jobs on a daily time or cron
-    /// schedule, and keep it awake until the run ends. Windows only.
-    pub wake_for_schedules: bool,
-    /// Start the desktop app with administrator rights, to reach files a
-    /// normal account cannot read. Windows only.
-    pub run_as_admin: bool,
 }
 
 impl Default for Settings {
@@ -34,8 +28,6 @@ impl Default for Settings {
             start_at_login: false,
             max_parallel_jobs: 2,
             low_priority: false,
-            wake_for_schedules: false,
-            run_as_admin: false,
         }
     }
 }

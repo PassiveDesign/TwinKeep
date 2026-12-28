@@ -29,9 +29,8 @@ build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
     CARGO_HOME: /run/build/twinkeep/cargo
-    # The window's app id has to match the .desktop file and icon name, and
-    # the Windows installer keeps its own identifier, so only this build
-    # changes it.
+    # The window's app id has to match the .desktop file and icon name, so
+    # this build gives it the Flatpak's own identifier.
     TAURI_CONFIG: '{"identifier":"io.github.PassiveDesign.TwinKeep"}'
 
 modules:

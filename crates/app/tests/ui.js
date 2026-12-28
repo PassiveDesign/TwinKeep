@@ -15,7 +15,7 @@ const mock = () => {
   const jobs = [
     { job: { name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way',
         trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true,
-        archive: { enabled: true, retention_days: 90 }, exclude: ['*.tmp'], verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true,
+        archive: { enabled: true, retention_days: 90 }, exclude: ['*.tmp'], verify: true, snapshot: { enabled: true, full_scan_hours: 12 },
         compare_contents: true, include: ['*.docx', '*.pdf'], max_delete_percent: 40, bandwidth_limit_kbps: 2500 },
       running: false, retry: null, folder: { stats: { bytes: 5 * 1024 ** 3 + 300 * 1024 ** 2, files: 18204, folders: 1312, unreadable: 0 }, error: null },
       last: { at: back(5), job: 'Documents', ok: true, text: '1 created, 1 updated, 0 deleted, 1 archived; wrote 12 of 12 bytes', details: [], changes: 2, errors: 0 } },
@@ -34,7 +34,7 @@ const mock = () => {
   ];
   if (window.noJobs) jobs.length = 0;
   const state = { jobs, activity: jobs.map(j => j.last).filter(Boolean).concat([{ at: '2026-11-11 14:00:00', job: 'Projects', ok: true, text: '2 created, 0 updated, 0 deleted, 0 archived', details: ['Conflict: notes.txt changed on both sides. Kept the newer, saved the other.'] }]), paused: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\TwinKeep\\config\\config.toml', load_error: null,
-    settings: { theme: 'system', colourway: 'classic', start_at_login: false, max_parallel_jobs: 2, low_priority: false, wake_for_schedules: false, run_as_admin: false }, platform: window.mockPlatform ?? 'windows', elevated: false, admin_notice: null };
+    settings: { theme: 'system', colourway: 'classic', start_at_login: false, max_parallel_jobs: 2, low_priority: false } };
   window.calls = []; let onChanged = () => {};
   // the runs on the timeline: Documents changed files, found nothing to do, and failed once; Projects is due in an hour
   const timelineFor = () => ({ now: back(0), lanes: state.jobs.map(({ job }) => ({ name: job.name,
@@ -120,7 +120,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(!(await inspector.innerText()).includes('snapshot'), 'snapshot is not listed for a two-way job');
     await pick(0);
     assert(await page.locator('#inspector .flags li.on', { hasText: 'Checksum verify' }).count() === 1, 'verify shown for the job');
-    assert(await page.locator('#inspector .flags li.on', { hasText: 'Destination snapshot, full check every 12 hours' }).count() === 1 && await page.locator('#inspector .flags li.on', { hasText: 'Shadow copy' }).count() === 1, 'snapshot and shadow copy shown for the job');
+    assert(await page.locator('#inspector .flags li.on', { hasText: 'Destination snapshot, full check every 12 hours' }).count() === 1, 'snapshot shown for the job');
     assert((await inspector.innerText()).includes('*.docx, *.pdf') && (await inspector.innerText()).includes('At most 2.5 MB/s'), 'filters and limits shown for the job');
 
     // the timeline: a lane per job with its runs, the run under way and runs due
@@ -253,7 +253,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.waitForFunction(() => !document.getElementById('editor').open);
     let saved = await page.evaluate(() => window.calls.find(c => c[0] === 'save_job')[1]);
     assert(saved.original === 'Documents', 'edit names the original');
-    assert(JSON.stringify(saved.job) === JSON.stringify({ name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way', trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true, archive: { enabled: true, retention_days: 90 }, verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, shadow_copy: true, compare_contents: true, exclude: ['*.tmp'], include: ['*.docx', '*.pdf'], max_delete_percent: 40, bandwidth_limit_kbps: 2500 }), 'edit round trip unchanged: ' + JSON.stringify(saved.job));
+    assert(JSON.stringify(saved.job) === JSON.stringify({ name: 'Documents', source: 'C:\\Users\\me\\Documents', destination: '\\\\nas\\backups\\Documents', enabled: true, mode: 'one-way', trigger: { type: 'realtime', debounce_ms: 2000, rescan_secs: 900 }, copy: 'delta', propagate_deletes: true, archive: { enabled: true, retention_days: 90 }, verify: true, snapshot: { enabled: true, full_scan_hours: 12 }, compare_contents: true, exclude: ['*.tmp'], include: ['*.docx', '*.pdf'], max_delete_percent: 40, bandwidth_limit_kbps: 2500 }), 'edit round trip unchanged: ' + JSON.stringify(saved.job));
 
     // new job, with a bad name first
     await page.click('#new-job');
@@ -263,7 +263,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('.browse[data-for="f-source"]');
     assert(await page.inputValue('#f-source') === 'C:\\Picked\\Folder', 'browse fills the field');
     await page.fill('#f-destination', 'D:\\Out');
-    await page.check('#f-snapshot'); await page.check('#f-shadow');
+    await page.check('#f-snapshot');
     assert(await page.isVisible('#snapshot-options') && await page.inputValue('#f-snapshot-hours') === '24', 'snapshot option opens its settings, 24 hours to start');
     await page.check('input[name="mode"][value="two-way"]');
     assert(await page.isDisabled('#f-snapshot') && await page.isVisible('#snapshot-two-way') && await page.isHidden('#snapshot-options'), 'snapshot is not offered for two-way sync');
@@ -277,7 +277,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(await page.locator('#schedule .lane .b.next').count() === 3 && await page.evaluate(() => window.calls.some(c => c[0] === 'forecast' && c[1].trigger.every_secs === 7200)), 'editor: the runs to come are drawn as the form changes');
     await shot(page, 'editor-schedule');
     await page.check('#f-archive');
-    assert(await page.isHidden('#delete-limit-options') && await page.isHidden('#bandwidth-options'), 'limits closed until turned on');
+    assert(await page.isVisible('#delete-limit-options') && await page.inputValue('#f-delete-percent') === '50' && await page.isHidden('#bandwidth-options'), 'a new job starts with a 50% deletion limit, bandwidth limit off');
     await page.check('#f-bandwidth'); await page.fill('#f-bandwidth-mb', '0');
     await page.click('#editor-save');
     assert((await page.innerText('#editor-error')).includes('bandwidth limit must be above zero'), 'bad bandwidth limit explained');
@@ -289,7 +289,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     await page.click('#editor-save');
     await page.waitForFunction(() => !document.getElementById('editor').open);
     saved = await page.evaluate(() => window.calls.filter(c => c[0] === 'save_job').pop()[1]);
-    assert(saved.original === null && JSON.stringify(saved.job.trigger) === '{"type":"interval","every_secs":7200}' && saved.job.mode === 'two-way' && saved.job.archive.enabled === true && !('retention_days' in saved.job.archive) && saved.job.verify === false && saved.job.snapshot.enabled === false && saved.job.shadow_copy === true && saved.job.compare_contents === false && saved.job.include.length === 0 && !('max_delete_percent' in saved.job) && !('bandwidth_limit_kbps' in saved.job), 'new job built right: ' + JSON.stringify(saved.job));
+    assert(saved.original === null && JSON.stringify(saved.job.trigger) === '{"type":"interval","every_secs":7200}' && saved.job.mode === 'two-way' && saved.job.archive.enabled === true && !('retention_days' in saved.job.archive) && saved.job.verify === false && saved.job.snapshot.enabled === false && !('shadow_copy' in saved.job) && saved.job.compare_contents === false && saved.job.include.length === 0 && saved.job.max_delete_percent === 50 && !('bandwidth_limit_kbps' in saved.job), 'new job built right: ' + JSON.stringify(saved.job));
     await page.waitForFunction(() => document.querySelectorAll('.job').length === 4);
 
     // catalogue: built on request, then searched
@@ -331,7 +331,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(true, 'delete asks then removes');
     // preferences
     await page.click('#tab-prefs');
-    assert(await page.inputValue('#p-parallel') === '2' && await page.isVisible('#p-wake') && await page.isVisible('#p-admin'), 'preferences show saved values, all available on Windows');
+    assert(await page.inputValue('#p-parallel') === '2' && await page.isVisible('#p-startup') && await page.isVisible('#p-low'), 'preferences show saved values');
     await page.selectOption('#p-theme', 'dark');
     await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -359,14 +359,11 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     const family = await page.evaluate(async () => { await document.fonts.ready; await document.fonts.load('400 14px "JetBrains Mono"'); return { body: getComputedStyle(document.body).fontFamily, path: getComputedStyle(document.querySelector('#config-path')).fontFamily, loaded: ['IBM Plex Sans', 'JetBrains Mono'].every(name => [...document.fonts].some(f => f.family.includes(name) && f.status === 'loaded')) }; });
     assert(family.body.includes('IBM Plex Sans') && family.path.includes('JetBrains Mono') && family.loaded, 'the page is set in Plex Sans, paths in JetBrains Mono, and both load: ' + JSON.stringify(family));
     await page.check('#p-startup');
-    await page.check('#p-low'); await page.check('#p-wake'); await page.check('#p-admin');
-    await page.waitForSelector('#p-admin-restart:not([hidden])');
+    await page.check('#p-low');
+    await page.waitForFunction(() => window.calls.filter(c => c[0] === 'save_settings').pop()[1].settings.low_priority === true);
     let prefs = await page.evaluate(() => window.calls.filter(c => c[0] === 'save_settings').pop()[1].settings);
-    assert(JSON.stringify(prefs) === JSON.stringify({ theme: 'dark', colourway: 'forest', start_at_login: true, max_parallel_jobs: 4, low_priority: true, wake_for_schedules: true, run_as_admin: true }), 'every preference is saved: ' + JSON.stringify(prefs));
-    assert((await page.innerText('#p-admin-state')).includes('not running as administrator yet'), 'admin state explained');
+    assert(JSON.stringify(prefs) === JSON.stringify({ theme: 'dark', colourway: 'forest', start_at_login: true, max_parallel_jobs: 4, low_priority: true }), 'every preference is saved: ' + JSON.stringify(prefs));
     await shot(page, `preferences`);
-    await page.click('#p-admin-restart');
-    assert(await page.evaluate(() => window.calls.some(c => c[0] === 'restart_as_admin')), 'restart as administrator is offered');
     await page.fill('#p-parallel', '0'); await page.locator('#p-parallel').blur();
     assert((await page.innerText('#prefs-error')).includes('1 to 16'), 'bad number is refused');
     await page.fill('#p-parallel', '13'); await page.locator('#p-parallel').blur();
@@ -388,10 +385,9 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(errors.length === 0, 'no page errors ' + errors);
     await page.close();
   }
-  // forced light on a dark system, and Windows-only options elsewhere
+  // forced light on a dark system
   {
     const page = await browser.newPage({ viewport: { width: 980, height: 700 }, colorScheme: 'dark' });
-    await page.addInitScript(() => { window.mockPlatform = 'linux'; });
     await page.addInitScript(mock); await page.goto('file://' + path.join(ui, 'index.html')); await page.waitForSelector('.job');
     await page.click('#tab-prefs');
     await page.selectOption('#p-theme', 'light');
@@ -400,12 +396,7 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode 
     assert(bg === 'rgb(244, 243, 240)', 'light theme applies on a dark system: ' + bg);
     const lightTokens = await page.evaluate(() => { const s = getComputedStyle(document.documentElement); return { lane: s.getPropertyValue('--lane').trim(), done: s.getPropertyValue('--done').trim(), ink: s.getPropertyValue('--text').trim() }; });
     assert(lightTokens.lane === '#eae8e3' && lightTokens.done.includes('58%') && lightTokens.ink === '#15171a', 'light mode has its own ground, lane strip and greys: ' + JSON.stringify(lightTokens));
-    assert(await page.isHidden('#p-wake-section') && await page.isHidden('#p-admin-section') && await page.isHidden('#p-windows-head') && await page.isVisible('#p-startup') && await page.isVisible('#p-low'), 'Windows-only preferences are left out elsewhere');
-    await page.click('#tab-jobs');
-    assert(!(await page.innerText('#inspector')).includes('Shadow copy'), 'no shadow copy option elsewhere');
-    await page.click('#new-job');
-    assert(await page.isHidden('#shadow-field') && await page.isEnabled('#f-snapshot'), 'shadow copy is Windows only, snapshots are not');
-    await page.click('#editor [data-close]');
+    assert(!(await page.content()).includes('administrator') && !(await page.content()).includes('Shadow copy'), 'no Windows-only options are left');
     await page.close();
   }
   // no jobs yet

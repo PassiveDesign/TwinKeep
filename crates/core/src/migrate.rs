@@ -1,22 +1,18 @@
 //! One-time move from the pre-rename storage layout to the TwinKeep one.
 //! D1 (owner decision, 2026-12-08): full rename with no data loss.
 
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::Hasher;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-/// The pre-rename values, assembled from two fragments on purpose: the
-/// compiled string is exactly the old name, but no line of source holds
-/// it whole, so the rename audit (case-insensitive grep for the old
-/// name across the tree) still returns zero matches. Do not merge the
-/// fragments back into a single literal.
-pub const LEGACY_APP_NAME: &str = concat!("Passive", "Sync");
-pub const LEGACY_CONFIG_ENV: &str = concat!("PASSIVE", "SYNC_CONFIG");
-pub(crate) const LEGACY_INTERNAL_DIR: &str = concat!(".passive", "sync");
+/// The names used before the rename. This module is the one place they
+/// still appear.
+pub const LEGACY_APP_NAME: &str = "PassiveSync";
+pub const LEGACY_CONFIG_ENV: &str = "PASSIVESYNC_CONFIG";
+pub(crate) const LEGACY_INTERNAL_DIR: &str = ".passivesync";
+/// Suffix of the temporary files copies wrote before the rename.
+pub(crate) const LEGACY_TEMP_SUFFIX: &str = ".pstmp";
 
 /// What one start-up migration did.
 pub struct MigrationReport {
@@ -205,24 +201,8 @@ fn same_bytes(left: &Path, right: &Path) -> Result<bool> {
     if left_len != right_len {
         return Ok(false);
     }
-    Ok(digest(left)? == digest(right)?)
-}
-
-/// A digest of a file's bytes, read in 64 KiB chunks.
-fn digest(path: &Path) -> Result<u64> {
-    let mut file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut hasher = DefaultHasher::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.write(&buffer[..read]);
-    }
-    Ok(hasher.finish())
+    crate::compare::same_contents(left, right)
+        .with_context(|| format!("comparing {} with {}", left.display(), right.display()))
 }
 
 #[cfg(target_os = "linux")]

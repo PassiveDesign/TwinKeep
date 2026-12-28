@@ -5,15 +5,15 @@
 //! background for as long as the app is open, including while the window is
 //! hidden in the tray.
 
-mod admin;
 mod autostart;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
@@ -23,10 +23,9 @@ use tauri_plugin_autostart::MacosLauncher;
 use twinkeep_core::catalogue::{self, Catalogue, FileRow, Summary};
 use twinkeep_core::config::Import;
 use twinkeep_core::joblog::{self, Entry};
-use twinkeep_core::runner::{self, Event};
+use twinkeep_core::runner::{self, Backoff, Event};
 use twinkeep_core::scan::{self, FolderStats};
-use twinkeep_core::snapshot;
-use twinkeep_core::state::State;
+use twinkeep_core::state;
 use twinkeep_core::{
     config, engine, run_job, run_job_with, Config, Job, Progress, Report, RunOptions, Settings,
     Theme, Trigger,
@@ -52,7 +51,6 @@ struct App {
     config_path: PathBuf,
     state_dir: PathBuf,
     log_dir: PathBuf,
-    admin_notice: Option<String>,
     /// Asks the background measurer for a job's folder figures.
     measure_tx: Mutex<Option<Sender<String>>>,
     /// Catalogues read from disk or just built, by job name.
@@ -78,8 +76,12 @@ struct Inner {
     folders: HashMap<String, Folder>,
     /// Jobs waiting to be measured.
     to_measure: HashSet<String>,
-    /// Stop flag of the background runner now in charge, if any.
-    runner_stop: Option<Arc<AtomicBool>>,
+    /// The jobs running on their triggers in the background, each with the
+    /// settings it was started with and the flag that stops it.
+    runners: HashMap<String, (Job, Arc<AtomicBool>)>,
+    /// Size and time of the config file as last read or written, to notice
+    /// another program (such as the command line tool) changing it.
+    config_seen: Option<(u64, SystemTime)>,
     pause_item: Option<CheckMenuItem<tauri::Wry>>,
 }
 
@@ -180,12 +182,6 @@ struct Snapshot {
     config_path: String,
     load_error: Option<String>,
     settings: Settings,
-    /// "windows", "macos" or "linux": some preferences are Windows only.
-    platform: &'static str,
-    /// Whether the app has administrator rights right now.
-    elevated: bool,
-    /// Set when the app was meant to start as administrator and could not.
-    admin_notice: Option<String>,
 }
 
 type Shared<'a> = tauri::State<'a, Arc<App>>;
@@ -267,15 +263,74 @@ impl App {
         }
     }
 
-    fn save(&self, inner: &Inner) -> Result<(), String> {
+    fn save(&self, inner: &mut Inner) -> Result<(), String> {
         if let Some(error) = &inner.load_error {
             return Err(format!(
                 "The config file could not be read, so nothing was saved. Fix or remove {} and restart. ({error})",
                 self.config_path.display()
             ));
         }
-        inner.config.save(&self.config_path).map_err(text)
+        inner.config.save(&self.config_path).map_err(text)?;
+        inner.config_seen = fingerprint(&self.config_path);
+        Ok(())
     }
+
+    /// Reads the config file again if another program has changed it since
+    /// the app last read or wrote it. Returns whether it did. A file that no
+    /// longer reads is noted, and saving is refused until it is fixed.
+    fn refresh(&self, inner: &mut Inner) -> bool {
+        let now = fingerprint(&self.config_path);
+        if now == inner.config_seen {
+            return false;
+        }
+        inner.config_seen = now;
+        match Config::load(&self.config_path) {
+            Ok(config) => {
+                log::info!(
+                    "{} was changed elsewhere; read it again",
+                    self.config_path.display()
+                );
+                let added: Vec<String> = config
+                    .jobs
+                    .iter()
+                    .filter(|job| inner.config.job(&job.name).is_none())
+                    .map(|job| job.name.clone())
+                    .collect();
+                engine::configure(&config.settings);
+                inner.config = config;
+                inner.load_error = None;
+                for name in added {
+                    self.measure(inner, &name);
+                }
+            }
+            Err(error) => inner.load_error = Some(text(error)),
+        }
+        true
+    }
+}
+
+/// Size and modified time of a file, or `None` when it is not there.
+fn fingerprint(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// How often the app looks for changes made to the config file elsewhere.
+const CONFIG_CHECK: Duration = Duration::from_secs(2);
+
+/// Watches the config file for changes made by another program, and picks
+/// them up.
+fn start_config_watch(handle: &AppHandle) {
+    let handle = handle.clone();
+    thread::spawn(move || loop {
+        thread::sleep(CONFIG_CHECK);
+        let app = handle.state::<Arc<App>>().inner().clone();
+        let reloaded = app.refresh(&mut app.lock());
+        if reloaded {
+            restart_runner(&handle);
+            changed(&handle);
+        }
+    });
 }
 
 fn text(error: anyhow::Error) -> String {
@@ -339,53 +394,88 @@ fn start_measurer(handle: &AppHandle) {
     });
 }
 
-/// Starts the background runner for the current jobs, replacing the one
-/// before. The old one stops at its next tick, after any run in progress.
-/// The engine never overlaps two runs of one job, so the handover is safe.
+/// Puts the jobs running in the background in step with the config: starts
+/// the enabled jobs with a trigger that are not running yet, stops those
+/// that were removed, turned off or paused, and restarts only those whose
+/// settings changed. Jobs left as they were carry on undisturbed, so editing
+/// one job does not set off the others.
+///
+/// A job told to stop finishes any run in progress first. The engine never
+/// overlaps two runs of one job, so a restarted job waits for that run.
 fn restart_runner(handle: &AppHandle) {
     let app = handle.state::<Arc<App>>().inner().clone();
-    let (config, stop) = {
-        let mut inner = app.lock();
-        if let Some(old) = inner.runner_stop.take() {
-            old.store(true, Ordering::Relaxed);
+    let mut inner = app.lock();
+    let wanted: HashMap<String, Job> = if inner.paused {
+        HashMap::new()
+    } else {
+        inner
+            .config
+            .jobs
+            .iter()
+            .filter(|job| job.enabled && job.trigger != Trigger::Manual)
+            .map(|job| (job.name.clone(), job.clone()))
+            .collect()
+    };
+    let stale: Vec<String> = inner
+        .runners
+        .iter()
+        .filter(|(name, (job, _))| wanted.get(*name) != Some(job))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in stale {
+        if let Some((_, stop)) = inner.runners.remove(&name) {
+            stop.store(true, Ordering::Relaxed);
         }
-        // The new runner starts every job afresh, with no waits pending.
-        for status in inner.status.values_mut() {
+        // A restarted job starts afresh, with no wait pending.
+        if let Some(status) = inner.status.get_mut(&name) {
             status.retry = None;
         }
-        if inner.paused {
-            return;
+    }
+    for (name, job) in wanted {
+        if inner.runners.contains_key(&name) {
+            continue;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        inner.runner_stop = Some(stop.clone());
-        (inner.config.clone(), stop)
-    };
-    let handle = handle.clone();
-    thread::spawn(move || {
-        // An error here only means no job has a trigger.
-        let _ = runner::run_all(&config, &app.state_dir, &stop, &|event| {
-            match event {
-                Event::Started(job) => app.started(&job.name),
-                Event::Finished(job, result) => {
-                    let result = match result {
-                        Ok(report) => Ok(report.clone()),
-                        Err(error) => Err(format!("{error:#}")),
-                    };
-                    app.finished(&job.name, &result, false);
-                }
-                Event::Retrying {
-                    job,
-                    failures,
-                    after,
-                } => app.retrying(&job.name, failures, after),
-                Event::Progress(job, progress) => {
-                    app.progress(&handle, &job.name, progress);
-                    return;
-                }
-            }
-            changed(&handle);
+        inner.runners.insert(name, (job.clone(), stop.clone()));
+        let (app, handle) = (app.clone(), handle.clone());
+        thread::spawn(move || {
+            runner::run_job_trigger(
+                &job,
+                &app.state_dir,
+                &stop,
+                &|event| {
+                    // A job that has been replaced keeps quiet about the
+                    // run it is finishing, apart from its result.
+                    match event {
+                        Event::Started(job) => app.started(&job.name),
+                        Event::Finished(job, result) => {
+                            let result = match result {
+                                Ok(report) => Ok(report.clone()),
+                                Err(error) => Err(format!("{error:#}")),
+                            };
+                            app.finished(&job.name, &result, false);
+                        }
+                        Event::Retrying {
+                            job,
+                            failures,
+                            after,
+                        } => {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            app.retrying(&job.name, failures, after)
+                        }
+                        Event::Progress(job, progress) => {
+                            app.progress(&handle, &job.name, progress);
+                            return;
+                        }
+                    }
+                    changed(&handle);
+                },
+                Backoff::default(),
+            );
         });
-    });
+    }
 }
 
 #[tauri::command(async)]
@@ -414,9 +504,6 @@ fn snapshot(app: Shared) -> Snapshot {
         config_path: app.config_path.display().to_string(),
         load_error: inner.load_error.clone(),
         settings: inner.config.settings.clone(),
-        platform: std::env::consts::OS,
-        elevated: admin::is_elevated(),
-        admin_notice: app.admin_notice.clone(),
     }
 }
 
@@ -428,6 +515,8 @@ fn save_job(
     original: Option<String>,
     job: Job,
 ) -> Result<(), String> {
+    // Start from what is in the file now, in case it was changed elsewhere.
+    app.refresh(&mut app.lock());
     job.validate().map_err(text)?;
     // A two-way job has to start with one folder empty. This is checked
     // when the job is new or its folders or direction change, so other
@@ -465,22 +554,22 @@ fn save_job(
             .config
             .validate()
             .map_err(text)
-            .and_then(|()| app.save(&inner));
+            .and_then(|()| app.save(&mut inner));
         if let Err(error) = saved {
             inner.config = before;
             return Err(error);
         }
         if let Some(old) = original.filter(|old| *old != job.name) {
             // Carry what the job remembers over to its new name.
-            let _ = std::fs::rename(
-                State::file(&app.state_dir, &old),
-                State::file(&app.state_dir, &job.name),
-            );
+            state::rename_job(&app.state_dir, &old, &job.name);
             let _ = std::fs::rename(
                 joblog::file(&app.log_dir, &old),
                 joblog::file(&app.log_dir, &job.name),
             );
-            snapshot::forget(&app.state_dir, &old);
+            app.catalogues
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&old);
             if let Some(status) = inner.status.remove(&old) {
                 inner.status.insert(job.name.clone(), status);
             }
@@ -500,11 +589,13 @@ fn save_job(
 
 #[tauri::command(async)]
 fn delete_job(handle: AppHandle, app: Shared, name: String) -> Result<(), String> {
+    // Start from what is in the file now, in case it was changed elsewhere.
+    app.refresh(&mut app.lock());
     {
         let mut inner = app.lock();
         let before = inner.config.clone();
         inner.config.jobs.retain(|j| j.name != name);
-        if let Err(error) = app.save(&inner) {
+        if let Err(error) = app.save(&mut inner) {
             inner.config = before;
             return Err(error);
         }
@@ -512,9 +603,7 @@ fn delete_job(handle: AppHandle, app: Shared, name: String) -> Result<(), String
         inner.marks.remove(&name);
         inner.folders.remove(&name);
         // A later job of the same name must not inherit this one's memory.
-        let _ = std::fs::remove_file(State::file(&app.state_dir, &name));
-        snapshot::forget(&app.state_dir, &name);
-        catalogue::forget(&app.state_dir, &name);
+        state::forget_job(&app.state_dir, &name);
         app.catalogues
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -625,6 +714,8 @@ fn search_catalogue(app: Shared, name: String, query: String) -> Result<Found, S
 
 #[tauri::command(async)]
 fn set_enabled(handle: AppHandle, app: Shared, name: String, enabled: bool) -> Result<(), String> {
+    // Start from what is in the file now, in case it was changed elsewhere.
+    app.refresh(&mut app.lock());
     {
         let mut inner = app.lock();
         let job = inner
@@ -634,7 +725,7 @@ fn set_enabled(handle: AppHandle, app: Shared, name: String, enabled: bool) -> R
             .find(|j| j.name == name)
             .ok_or_else(|| format!("no job named \"{name}\""))?;
         job.enabled = enabled;
-        if let Err(error) = app.save(&inner) {
+        if let Err(error) = app.save(&mut inner) {
             if let Some(job) = inner.config.jobs.iter_mut().find(|j| j.name == name) {
                 job.enabled = !enabled;
             }
@@ -716,11 +807,13 @@ fn apply_theme(handle: &AppHandle, theme: Theme) {
 
 #[tauri::command(async)]
 fn save_settings(handle: AppHandle, app: Shared, settings: Settings) -> Result<(), String> {
+    // Start from what is in the file now, in case it was changed elsewhere.
+    app.refresh(&mut app.lock());
     settings.validate().map_err(text)?;
     let before = {
         let mut inner = app.lock();
         let before = std::mem::replace(&mut inner.config.settings, settings.clone());
-        if let Err(error) = app.save(&inner) {
+        if let Err(error) = app.save(&mut inner) {
             inner.config.settings = before;
             return Err(error);
         }
@@ -732,23 +825,15 @@ fn save_settings(handle: AppHandle, app: Shared, settings: Settings) -> Result<(
             // Keep the preference honest about what the system will do.
             let mut inner = app.lock();
             inner.config.settings.start_at_login = before.start_at_login;
-            let _ = app.save(&inner);
+            let _ = app.save(&mut inner);
             return Err(error);
         }
     }
     engine::configure(&settings);
     apply_theme(&handle, settings.theme);
-    // The runner reads the wake setting when it starts.
+    // Only matters when the file was changed elsewhere and read again above.
     restart_runner(&handle);
     changed(&handle);
-    Ok(())
-}
-
-/// Starts the app again with administrator rights and closes this copy.
-#[tauri::command(async)]
-fn restart_as_admin(handle: AppHandle) -> Result<(), String> {
-    admin::relaunch_elevated()?;
-    handle.exit(0);
     Ok(())
 }
 
@@ -869,11 +954,13 @@ fn export_jobs(app: Shared, path: PathBuf) -> Result<usize, String> {
 /// Adds the jobs in a file the person picked. They arrive turned off.
 #[tauri::command(async)]
 fn import_jobs(handle: AppHandle, app: Shared, path: PathBuf) -> Result<Import, String> {
+    // Start from what is in the file now, in case it was changed elsewhere.
+    app.refresh(&mut app.lock());
     let import = {
         let mut inner = app.lock();
         let before = inner.config.clone();
         let import = inner.config.import_jobs(&path).map_err(text)?;
-        if let Err(error) = app.save(&inner) {
+        if let Err(error) = app.save(&mut inner) {
             inner.config = before;
             return Err(error);
         }
@@ -881,8 +968,11 @@ fn import_jobs(handle: AppHandle, app: Shared, path: PathBuf) -> Result<Import, 
             // Nothing left behind by an old job of the same name applies.
             inner.status.remove(name);
             inner.marks.remove(name);
-            let _ = std::fs::remove_file(State::file(&app.state_dir, name));
-            snapshot::forget(&app.state_dir, name);
+            state::forget_job(&app.state_dir, name);
+            app.catalogues
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(name);
             let _ = joblog::clear(&app.log_dir, name);
             app.measure(&mut inner, name);
         }
@@ -996,26 +1086,11 @@ fn main() {
     }
     engine::configure(&inner.config.settings);
 
-    if std::env::args().any(|arg| arg == admin::RELAUNCHED_FLAG) {
-        // Give the copy that started this one time to exit, so this one is
-        // not mistaken for a second launch and closed.
-        thread::sleep(std::time::Duration::from_millis(1500));
-    }
-    let mut admin_notice = None;
-    if admin::SUPPORTED && inner.config.settings.run_as_admin && !admin::is_elevated() {
-        match admin::relaunch_elevated() {
-            Ok(()) => return, // The elevated copy takes over.
-            Err(error) => {
-                admin_notice = Some(format!("{error} Running without administrator rights."))
-            }
-        }
-    }
-
     let theme = inner.config.settings.theme;
     let start_at_login = inner.config.settings.start_at_login;
     let minimized = std::env::args().any(|arg| arg == MINIMIZED_FLAG);
+    inner.config_seen = fingerprint(&config_path);
     let app = Arc::new(App {
-        admin_notice,
         measure_tx: Mutex::new(None),
         catalogues: Mutex::default(),
         cataloguing: Mutex::default(),
@@ -1050,7 +1125,6 @@ fn main() {
             timeline,
             forecast,
             save_settings,
-            restart_as_admin,
             export_jobs,
             import_jobs,
             catalogue,
@@ -1095,6 +1169,7 @@ fn main() {
             }
             restart_runner(handle);
             start_measurer(handle);
+            start_config_watch(handle);
             Ok(())
         })
         .on_window_event(|window, event| {

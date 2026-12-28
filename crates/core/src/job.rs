@@ -1,6 +1,6 @@
 //! The job definition: what to sync, in which direction, when, and how.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{bail, Context, Result};
@@ -40,11 +40,6 @@ pub struct Job {
     /// instead of walking it every time. See the `snapshot` module.
     #[serde(default)]
     pub snapshot: SnapshotPolicy,
-    /// When a file cannot be read because another program has it locked,
-    /// read it from a shadow copy of its volume instead. Windows only, and
-    /// needs administrator rights. See the `shadow` module.
-    #[serde(default)]
-    pub shadow_copy: bool,
     /// When a file has the same size on both sides but a different time,
     /// compare the contents before copying it, and only fix the time when
     /// they match. A job's first run always does this, so files already in
@@ -76,6 +71,42 @@ fn globs(patterns: &[String], what: &str) -> Result<GlobSet> {
             .add(Glob::new(pattern).with_context(|| format!("bad {what} pattern \"{pattern}\""))?);
     }
     Ok(builder.build()?)
+}
+
+/// `path` as the system would resolve it: symlinks followed and `..`
+/// taken out. The part that does not exist yet is tidied as written.
+pub fn resolved(path: &Path) -> PathBuf {
+    let mut base = path.to_path_buf();
+    let mut rest = Vec::new();
+    let real = loop {
+        if let Ok(real) = std::fs::canonicalize(&base) {
+            break real;
+        }
+        match (base.file_name(), base.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                base = parent.to_path_buf();
+            }
+            _ => break PathBuf::new(),
+        }
+    };
+    let mut out = PathBuf::new();
+    let tail = rest.iter().rev().map(|part| Component::Normal(part));
+    let whole: Vec<Component> = if real.as_os_str().is_empty() {
+        path.components().collect()
+    } else {
+        real.components().chain(tail).collect()
+    };
+    for part in whole {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn yes() -> bool {
@@ -195,8 +226,10 @@ impl Job {
         if !self.source.is_absolute() || !self.destination.is_absolute() {
             bail!("{}: source and destination must be absolute paths", ctx());
         }
-        if self.source.starts_with(&self.destination) || self.destination.starts_with(&self.source)
-        {
+        // Compared as the system resolves them, so `..` and symlinks cannot
+        // hide one folder inside the other.
+        let (source, destination) = (resolved(&self.source), resolved(&self.destination));
+        if source.starts_with(&destination) || destination.starts_with(&source) {
             bail!(
                 "{}: source and destination must not be the same folder or inside one another",
                 ctx()
@@ -206,7 +239,8 @@ impl Job {
             if !path.is_absolute() {
                 bail!("{}: archive path must be absolute", ctx());
             }
-            if path.starts_with(&self.source) || path.starts_with(&self.destination) {
+            let path = resolved(path);
+            if path.starts_with(&source) || path.starts_with(&destination) {
                 bail!(
                     "{}: archive path must be outside the source and destination",
                     ctx()

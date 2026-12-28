@@ -25,7 +25,6 @@
 <div class="banners">
   <div id="banner-error" class="banner bad" role="alert" hidden></div>
   <div id="banner-info" class="banner info" role="status" hidden></div>
-  <div id="banner-admin" class="banner warn" hidden></div>
   <div id="banner-paused" class="banner warn" hidden>
     <b>Syncing is paused.</b> Real-time and scheduled jobs will not run until you resume. You can still run a job by hand.
   </div>
@@ -144,18 +143,6 @@
       <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-low"></div>
     </section>
 
-    <!-- Windows only: hidden elsewhere. -->
-    <h3 class="cap" id="p-windows-head" hidden>Windows</h3>
-    <section class="pref" id="p-wake-section" hidden>
-      <div class="pref-text"><label for="p-wake"><b>Wake the computer for scheduled jobs</b></label><small>Wakes the computer from sleep a minute before a job set to a daily time or custom schedule, and keeps it awake until the job ends. TwinKeep must be left running, and Windows must allow wake timers in its power settings. It cannot start a computer that is shut down.</small></div>
-      <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-wake"></div>
-    </section>
-    <section class="pref" id="p-admin-section" hidden>
-      <div class="pref-text"><label for="p-admin"><b>Run as administrator</b></label><small>Starts TwinKeep with administrator rights so jobs can reach files a normal account is denied. Windows asks for permission each time the app starts. Drive letters mapped to network shares may not be visible to an administrator, so use \\server\share paths for those.</small></div>
-      <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-admin"></div>
-      <div class="pref-state"><p id="p-admin-state" class="muted"></p><button type="button" id="p-admin-restart" hidden>Restart as administrator now</button></div>
-    </section>
-
     <p id="prefs-error" class="form-error" role="alert" hidden></p>
   </form>
 </main>
@@ -246,7 +233,7 @@
         <label><input type="radio" name="copy" value="whole-file" checked>
           <span><b>Whole file</b><small>The changed file is copied in full.</small></span></label>
         <label><input type="radio" name="copy" value="delta">
-          <span><b>Delta</b><small>Only the changed parts are copied. Best for large files that change a little.</small></span></label>
+          <span><b>Delta</b><small>Only the changed parts are written. Saves time where the destination can copy files by itself (Btrfs, XFS, APFS, or a share with server-side copy); elsewhere a whole-file copy is as fast.</small></span></label>
       </fieldset>
 
       <div class="field opt">
@@ -267,12 +254,6 @@
           <small>It is also checked in full when you run the job by hand, and after any run that had an error.</small>
         </div>
         <small id="snapshot-two-way" class="unsupported" hidden>Not available for two-way sync, which has to see changes on both sides.</small>
-      </div>
-
-      <!-- Windows only: hidden elsewhere. -->
-      <div class="field opt" id="shadow-field" hidden>
-        <label class="check"><input type="checkbox" id="f-shadow">
-          <span><b>Shadow copy</b><small>When a file cannot be read because another program has it locked, it is copied from a Windows shadow copy of the drive instead. Needs "Run as administrator" in Preferences, and works for local drives, not network shares.</small></span></label>
       </div>
 
       <div class="field opt">
@@ -304,7 +285,7 @@
       </div>
 
       <div class="field opt">
-        <label class="check"><input type="checkbox" id="f-delete-limit">
+        <label class="check"><input type="checkbox" id="f-delete-limit" checked>
           <span><b>Deletion limit</b><small>Stops a run that would delete more than this share of a side's files, which usually means a folder went missing. Applies from 10 deletions up. Run the job by hand with force to go ahead.</small></span></label>
         <div class="sub" id="delete-limit-options">
           <label>Stop above <input type="number" id="f-delete-percent" min="1" max="100" value="50" class="num"> % of files</label>
