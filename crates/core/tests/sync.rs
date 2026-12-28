@@ -32,7 +32,6 @@ impl Fixture {
             exclude: vec![],
             verify: false,
             snapshot: SnapshotPolicy::default(),
-            shadow_copy: false,
             compare_contents: false,
             max_delete_percent: None,
             bandwidth_limit_kbps: None,
@@ -1304,4 +1303,111 @@ fn names_differing_only_by_case_still_sync_where_they_can() {
     fs::remove_file(f.src("a.txt")).unwrap();
     f.run();
     assert_eq!(names_in(&f.job.destination), ["A.txt"]);
+}
+
+/// A destination inside the source is refused however the path is written.
+#[test]
+fn a_destination_inside_the_source_is_refused_through_dots_and_links() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    let root = f.job.source.parent().unwrap().to_path_buf();
+    f.job.destination = root.join("dst").join("..").join("src").join("inner");
+    assert!(f.job.validate().is_err(), "a path through .. was accepted");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&f.job.source, root.join("link")).unwrap();
+        f.job.destination = root.join("link").join("inner");
+        assert!(
+            f.job.validate().is_err(),
+            "a path through a link was accepted"
+        );
+        // A link to a folder elsewhere is fine.
+        std::os::unix::fs::symlink(root.join("dst"), root.join("other")).unwrap();
+        f.job.destination = root.join("other");
+        f.job.validate().unwrap();
+    }
+}
+
+/// A name that is not valid text is passed over with a reason, instead of
+/// failing every run. Only Linux allows such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_text_is_skipped_not_failed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new(SyncMode::OneWay);
+    let bad = OsStr::from_bytes(b"bad\xffname");
+    write(f.job.source.join(bad), "x", 1000);
+    write(
+        f.job
+            .source
+            .join(bad)
+            .with_extension("d")
+            .join("inside.txt"),
+        "x",
+        1000,
+    );
+    write(f.src("good.txt"), "good", 1000);
+    let report = f.run();
+    assert_eq!(read(f.dst("good.txt")), "good");
+    assert_eq!(report.skipped.len(), 2, "{:?}", report.skipped);
+    assert!(report.skipped.iter().all(|(_, why)| why.contains("UTF-8")));
+    assert_eq!(names_in(&f.job.destination), ["good.txt"]);
+    // And again, without failing.
+    f.run();
+}
+
+/// Temporary files the old version of the app wrote are not synced.
+#[test]
+fn temporary_files_from_before_the_rename_are_not_synced() {
+    let f = Fixture::new(SyncMode::TwoWay);
+    write(f.src(".a.txt.pstmp"), "half a copy", 1000);
+    write(f.src("a.txt"), "a", 1000);
+    f.run();
+    assert_eq!(names_in(&f.job.destination), ["a.txt"]);
+}
+
+/// A failed copy with archiving on leaves the destination's file in place.
+#[test]
+fn a_failed_copy_does_not_leave_a_gap_in_the_destination() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    f.job.archive.enabled = true;
+    f.job.verify = true;
+    write(f.dst("a.txt"), "old", 1000);
+    write(f.src("a.txt"), "new", 2000);
+    // The source cannot be read, so the copy fails.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if is_root() {
+            return; // root reads anything
+        }
+        fs::set_permissions(f.src("a.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+        let report = run_job(&f.job, &f.state, RunOptions::default()).unwrap();
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        assert_eq!(read(f.dst("a.txt")), "old");
+        assert_eq!(report.archived, 0);
+    }
+}
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    std::env::var("USER").is_ok_and(|u| u == "root")
+        || fs::read_to_string("/proc/self/status").is_ok_and(|s| {
+            s.lines()
+                .any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some("0"))
+        })
+}
+
+/// Renaming a job keeps what it remembers, and deleting one forgets it all.
+#[test]
+fn a_renamed_job_keeps_its_records_and_a_deleted_one_forgets_them() {
+    let mut f = Fixture::new(SyncMode::OneWay);
+    write(f.src("a.txt"), "a", 1000);
+    f.run();
+    assert!(!twinkeep_core::compare::is_first_run(&f.state, &f.job));
+    twinkeep_core::state::rename_job(&f.state, "test", "renamed");
+    f.job.name = "renamed".into();
+    assert!(!twinkeep_core::compare::is_first_run(&f.state, &f.job));
+    twinkeep_core::state::forget_job(&f.state, "renamed");
+    assert!(twinkeep_core::compare::is_first_run(&f.state, &f.job));
 }

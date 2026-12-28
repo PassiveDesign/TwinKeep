@@ -190,8 +190,7 @@ pub fn save(path: &Path, job: &Job, tree: &Tree, scanned_at: Option<u64>) -> any
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec(&snapshot)?)?;
-    fs::rename(&tmp, path)?;
+    crate::write_atomically(path, &tmp, &serde_json::to_vec(&snapshot)?)?;
     Ok(())
 }
 

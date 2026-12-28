@@ -13,7 +13,7 @@ fn abs(rel: &str) -> String {
 }
 
 fn parse(body: &str) -> anyhow::Result<Config> {
-    let config: Config = toml::from_str(body)?;
+    let config = Config::parse(body)?;
     config.validate()?;
     Ok(config)
 }
@@ -139,11 +139,28 @@ fn settings_default_when_absent_and_stay_out_of_the_file() {
         .contains("settings"));
 }
 
+/// Options of the Windows build that is no more still load, and are
+/// dropped when the file is saved again.
+#[test]
+fn retired_windows_options_are_read_and_dropped() {
+    let text = format!(
+        "[settings]\nlow_priority = true\nwake_for_schedules = true\nrun_as_admin = true\n\n{}",
+        job("shadow_copy = true")
+    );
+    let config = parse(&text).unwrap();
+    assert!(config.settings.low_priority);
+    let saved = toml::to_string_pretty(&config).unwrap();
+    for retired in ["wake_for_schedules", "run_as_admin", "shadow_copy"] {
+        assert!(!saved.contains(retired), "{retired} written back: {saved}");
+    }
+    // Anything else unknown is still refused.
+    assert!(parse(&job("shadow_copies = true")).is_err());
+}
+
 #[test]
 fn settings_parse_and_survive_a_save() {
     let text = format!(
-        "[settings]\ntheme = \"dark\"\ncolourway = \"forest\"\nstart_at_login = true\nmax_parallel_jobs = 4\nlow_priority = true\n\
-         wake_for_schedules = true\nrun_as_admin = true\n\n{}",
+        "[settings]\ntheme = \"dark\"\ncolourway = \"forest\"\nstart_at_login = true\nmax_parallel_jobs = 4\nlow_priority = true\n\n{}",
         job("")
     );
     let config = parse(&text).unwrap();
@@ -155,8 +172,6 @@ fn settings_parse_and_survive_a_save() {
             start_at_login: true,
             max_parallel_jobs: 4,
             low_priority: true,
-            wake_for_schedules: true,
-            run_as_admin: true,
         }
     );
     let dir = tempfile::tempdir().unwrap();

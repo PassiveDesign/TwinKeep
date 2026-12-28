@@ -44,7 +44,32 @@ pub fn state_dir(config_path: &Path) -> PathBuf {
     config_path.parent().unwrap_or(Path::new(".")).join("state")
 }
 
+/// Options earlier versions wrote that no longer mean anything: the
+/// Windows-only ones. They are read and dropped, so an old file still loads.
+const RETIRED_SETTINGS: [&str; 2] = ["wake_for_schedules", "run_as_admin"];
+const RETIRED_JOB_KEYS: [&str; 1] = ["shadow_copy"];
+
 impl Config {
+    /// Reads a config from TOML text, without validating it.
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut table: toml::Table = text.parse()?;
+        if let Some(toml::Value::Table(settings)) = table.get_mut("settings") {
+            for key in RETIRED_SETTINGS {
+                settings.remove(key);
+            }
+        }
+        if let Some(toml::Value::Array(jobs)) = table.get_mut("jobs") {
+            for job in jobs {
+                if let toml::Value::Table(job) = job {
+                    for key in RETIRED_JOB_KEYS {
+                        job.remove(key);
+                    }
+                }
+            }
+        }
+        Ok(toml::Value::Table(table).try_into()?)
+    }
+
     /// Loads the config. A missing file is an empty config.
     pub fn load(path: &Path) -> Result<Self> {
         let text = match fs::read_to_string(path) {
@@ -52,8 +77,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        let config: Config =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let config = Config::parse(&text).with_context(|| format!("parsing {}", path.display()))?;
         config.validate()?;
         Ok(config)
     }
@@ -65,8 +89,8 @@ impl Config {
         }
         let text = toml::to_string_pretty(self)?;
         let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+        crate::write_atomically(path, &tmp, text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
         Ok(())
     }
 
@@ -103,7 +127,7 @@ impl Config {
     pub fn import_jobs(&mut self, path: &Path) -> Result<Import> {
         let text =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let file: Config = toml::from_str(&text)
+        let file = Config::parse(&text)
             .with_context(|| format!("{} is not a TwinKeep jobs file", path.display()))?;
         file.validate()?;
 

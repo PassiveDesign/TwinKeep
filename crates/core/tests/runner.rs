@@ -34,7 +34,6 @@ fn realtime_job(root: &Path) -> Job {
         exclude: vec![],
         verify: false,
         snapshot: Default::default(),
-        shadow_copy: false,
         compare_contents: false,
         max_delete_percent: None,
         bandwidth_limit_kbps: None,
@@ -212,4 +211,34 @@ fn a_replaced_source_folder_is_watched_again() {
             arrives("four.txt");
         });
     }
+}
+
+/// A two-way job watches both folders, so it hears about its own copies.
+/// Those must not set off another run.
+#[test]
+fn a_two_way_job_is_not_set_off_by_its_own_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut job = realtime_job(&root);
+    job.mode = SyncMode::TwoWay;
+    fs::create_dir(&job.source).unwrap();
+    fs::create_dir(&job.destination).unwrap();
+    let (source, destination) = (job.source.clone(), job.destination.clone());
+    let seen = with_runner(job, Backoff::default(), |seen| {
+        wait_for("the first run", Duration::from_secs(10), || {
+            !seen().is_empty()
+        });
+        fs::create_dir(source.join("sub")).unwrap();
+        fs::write(source.join("sub/a.txt"), "a").unwrap();
+        wait_for("the copy", Duration::from_secs(10), || {
+            destination.join("sub/a.txt").exists()
+        });
+        // Well past the debounce: a run set off by the copy would be done.
+        thread::sleep(Duration::from_millis(1500));
+    });
+    let runs = seen
+        .iter()
+        .filter(|s| matches!(s, Seen::Finished { .. }))
+        .count();
+    assert_eq!(runs, 2, "the start, then the change: {seen:?}");
 }

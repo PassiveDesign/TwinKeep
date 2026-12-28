@@ -21,7 +21,6 @@ fn job(name: &str, root: &Path) -> Job {
         exclude: vec![],
         verify: false,
         snapshot: SnapshotPolicy::default(),
-        shadow_copy: false,
         compare_contents: false,
         max_delete_percent: None,
         bandwidth_limit_kbps: None,

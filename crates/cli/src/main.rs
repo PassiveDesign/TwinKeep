@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use twinkeep_core::catalogue;
 use twinkeep_core::runner::Event;
 use twinkeep_core::{
-    joblog, run_job, runner, snapshot, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions,
+    joblog, run_job, runner, ArchivePolicy, Config, CopyMode, Job, Report, RunOptions,
     SnapshotPolicy, SyncMode, Trigger,
 };
 
@@ -136,11 +136,6 @@ struct AddJob {
         requires = "snapshot"
     )]
     snapshot_full_scan_hours: u32,
-    /// Read a file another program has locked from a shadow copy.
-    /// Needs administrator rights.
-    #[cfg(windows)]
-    #[arg(long)]
-    shadow_copy: bool,
     /// Do not carry deletions across.
     #[arg(long)]
     keep_deleted: bool,
@@ -157,8 +152,11 @@ struct AddJob {
     compare_contents: bool,
     /// Stop instead of deleting more than this percentage of a side's files
     /// in one run (applies from 10 deletions up).
-    #[arg(long, value_name = "PERCENT")]
-    max_delete_percent: Option<u8>,
+    #[arg(long, value_name = "PERCENT", default_value_t = 50)]
+    max_delete_percent: u8,
+    /// Turn off the deletion limit.
+    #[arg(long, conflicts_with = "max_delete_percent")]
+    no_delete_limit: bool,
     /// Most kilobytes per second to copy.
     #[arg(long, value_name = "KB_PER_SEC")]
     bandwidth_limit: Option<u32>,
@@ -287,13 +285,7 @@ fn real_main() -> Result<()> {
             config.jobs.retain(|j| j.name != job.name);
             config.save(&config_path)?;
             // A later job of the same name must not inherit this one's memory.
-            let state = twinkeep_core::state::State::file(&state_dir, &job.name);
-            if let Err(e) = std::fs::remove_file(&state) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    return Err(e).with_context(|| format!("removing {}", state.display()));
-                }
-            }
-            snapshot::forget(&state_dir, &job.name);
+            twinkeep_core::state::forget_job(&state_dir, &job.name);
             joblog::clear(&log_dir, &job.name)?;
             println!("Job \"{}\" removed. Its files were left alone.", job.name);
         }
@@ -540,18 +532,13 @@ impl AddJob {
             exclude: self.exclude,
             include: self.include,
             compare_contents: self.compare_contents,
-            max_delete_percent: self.max_delete_percent,
+            max_delete_percent: (!self.no_delete_limit).then_some(self.max_delete_percent),
             bandwidth_limit_kbps: self.bandwidth_limit,
             verify: self.verify,
             snapshot: SnapshotPolicy {
                 enabled: self.snapshot,
                 full_scan_hours: self.snapshot_full_scan_hours,
             },
-            // Shadow copies are a Windows feature.
-            #[cfg(windows)]
-            shadow_copy: self.shadow_copy,
-            #[cfg(not(windows))]
-            shadow_copy: false,
         };
         job.validate()?;
         Ok(job)

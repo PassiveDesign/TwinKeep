@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fs::Metadata;
-use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use globset::GlobSet;
@@ -70,7 +70,44 @@ pub fn is_internal(rel: &Path) -> bool {
     }
     rel.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.ends_with(crate::TEMP_SUFFIX))
+        .is_some_and(is_temp_name)
+}
+
+/// Whether a file name is one of the temporary files copies write.
+fn is_temp_name(name: &str) -> bool {
+    name.ends_with(crate::TEMP_SUFFIX) || name.ends_with(crate::migrate::LEGACY_TEMP_SUFFIX)
+}
+
+/// Temporary files older than this were left by a run that stopped, and
+/// are deleted.
+const STALE_TEMP: Duration = Duration::from_secs(24 * 3600);
+
+/// What a scan passed over that a run should know about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Passed {
+    /// Paths whose names are not valid text, so they cannot be synced.
+    /// Written with the bad parts replaced, for messages.
+    pub bad_names: Vec<String>,
+    /// Temporary files left by a run that stopped long ago.
+    pub stale_temps: Vec<PathBuf>,
+}
+
+const BAD_NAME: &str = "was left alone, as its name is not valid UTF-8 text; rename it to sync it";
+
+impl Passed {
+    /// The bad names, as skipped paths with the reason.
+    pub fn skipped(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.bad_names
+            .iter()
+            .map(|path| (path.clone(), BAD_NAME.to_string()))
+    }
+
+    /// Deletes the stale temporary files. Failing to is not worth a word.
+    pub fn clean_up(&self) {
+        for tmp in &self.stale_temps {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
 }
 
 /// What a job syncs: everything under its folders except what `exclude`
@@ -123,13 +160,38 @@ impl Filter {
 /// Scans `root`. Symlinks are skipped. Any read error fails the whole scan,
 /// because a partial view of a folder would look like deleted files.
 pub fn scan(root: &Path, filter: &Filter) -> Result<Tree> {
+    scan_noting(root, filter).map(|(tree, _)| tree)
+}
+
+/// As `scan`, also saying what was passed over: names that are not valid
+/// text (with everything inside them), and stale temporary files.
+pub fn scan_noting(root: &Path, filter: &Filter) -> Result<(Tree, Passed)> {
     let mut tree = Tree::new();
+    let mut passed = Passed::default();
     let walker = WalkDir::new(root)
         .min_depth(1)
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
             let rel = e.path().strip_prefix(root).unwrap_or(e.path());
+            let Some(name) = e.file_name().to_str() else {
+                passed.bad_names.push(slash_path(rel));
+                return false;
+            };
+            if e.file_type().is_file() && is_temp_name(name) {
+                // By when it was made: a copy gives its temporary file the
+                // source's modified time. Where the system does not keep
+                // that, the file is left alone.
+                let old = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.created().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > STALE_TEMP);
+                if old {
+                    passed.stale_temps.push(e.path().to_path_buf());
+                }
+            }
             !filter.skips(rel, e.file_type().is_dir())
         });
     for item in walker {
@@ -144,15 +206,18 @@ pub fn scan(root: &Path, filter: &Filter) -> Result<Tree> {
             continue;
         }
         let rel = item.path().strip_prefix(root).expect("walked under root");
-        let key = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        tree.insert(key, Entry::from_metadata(&meta));
+        tree.insert(slash_path(rel), Entry::from_metadata(&meta));
     }
     filter.prune(&mut tree);
-    Ok(tree)
+    Ok((tree, passed))
+}
+
+/// A relative path with `/` between its parts.
+fn slash_path(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Whether `root` holds any file the job syncs. Stops at the first one, so

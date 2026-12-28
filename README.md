@@ -4,7 +4,9 @@ Syncs files and folders with jobs. Each job goes from a source folder to a
 destination folder, which can be local or on a network share.
 
 There are two front ends over one sync engine: a desktop app with a window
-and tray icon, and a command line tool. They share the same jobs.
+and tray icon, and a command line tool. They share the same jobs: the
+desktop app notices within a couple of seconds when the command line tool (or
+a text editor) changes the config file, and picks the change up.
 
 ## What a job can do
 
@@ -12,7 +14,7 @@ and tray icon, and a command line tool. They share the same jobs.
 | --- | --- |
 | Direction | **One-way** backup (destination is made to match the source) or **two-way** sync (changes on either side go to the other) |
 | When it runs | On demand, in **real time** as files change, every N seconds, or on a **cron** schedule |
-| How changed files are copied | **Whole file** replacement, or **delta** (only the blocks that differ are taken from the source) |
+| How changed files are copied | **Whole file** replacement, or **delta** (only the blocks that differ are written; see [Delta copies](#how-it-behaves)) |
 | Old revisions | Optionally **archived** when a file is overwritten or deleted, with an optional retention period |
 | Verification | Optionally read each copy back and compare its **checksum** with the source |
 | Destination snapshot | One-way jobs can **remember what is in the destination** instead of reading through it on every run, for large folders and network shares |
@@ -98,7 +100,7 @@ Around the list:
 - **Catalogue** reads the job's source folder and shows what it holds: totals,
   space by kind (Documents, Images, Video...) and by file type, by size and
   by age, the biggest folders and files, duplicate files and the space they
-  waste, and names that may fail on Windows (too long, characters such as `?`,
+  waste, and names that may fail on Windows shares and USB drives (too long, characters such as `?`,
   names differing only by case). Its Find box searches the file list. A
   catalogue is kept, so it opens instantly next time; Refresh reads the
   folder again.
@@ -150,8 +152,9 @@ twinkeep job import jobs.toml       # add the jobs from a file, turned off
 Add `--verify` to `job add` to check every copy by checksum, and `--snapshot` to
 remember the destination between runs. `--include <glob>` syncs only matching
 files, `--compare-contents` checks contents when only times differ,
-`--max-delete-percent 50` stops a run that would delete more than half a side's
-files, and `--bandwidth-limit 5000` copies at most 5,000 KB/s.
+`--max-delete-percent 30` stops a run that would delete more than 30% of a
+side's files (new jobs start at 50%; `--no-delete-limit` turns it off), and
+`--bandwidth-limit 5000` copies at most 5,000 KB/s.
 `sync --full-scan` reads through the destination even when the job keeps a
 snapshot.
 
@@ -296,7 +299,8 @@ matched.
 **Deletion limit.** With a limit set, a run that would delete more than that
 percentage of the files on either side stops with an error instead. It only
 applies from 10 deletions up, so tidying a small folder is never stopped. A run
-by hand with force goes ahead.
+by hand with force goes ahead. New jobs start with a 50% limit, in the app and
+the command line tool; a job without the setting in its config has none.
 
 **Bandwidth limit.** Copying pauses whenever the run gets ahead of the limit,
 so it holds to that rate on average across all the job's files.
@@ -308,12 +312,17 @@ patterns still apply on top.
 **Delta copies.** The existing copy is duplicated beside itself, only the
 128 KiB blocks that differ from the source are rewritten in the duplicate, and
 it is then renamed into place. An interrupted run never leaves a half-updated
-file. It needs free space for a second copy. On a share that cannot copy files
-by itself the duplicate passes over the network, so whole-file copies can be
-faster there. A new file is always copied whole.
+file. It needs free space for a second copy. The source is always read in
+full. Delta only saves time where the destination can duplicate a file
+without moving its data: Btrfs, XFS or APFS, or a share with server-side copy
+(SMB 3, NFS 4.2). Elsewhere the duplicate costs as much as the copy it saves,
+so whole-file copies are as fast or faster. A new file is always copied whole.
 
-**Whole-file copies.** Written to a temporary file beside the target and then
-renamed into place, so a half-written file is never visible.
+**Whole-file copies.** Written to a temporary file beside the target, flushed
+to disk, and then renamed into place, so a half-written file is never visible.
+The file being replaced is only archived (or kept as a conflict copy) once the
+new copy is complete, so a copy that fails leaves the old file where it was.
+Temporary files left by a run that stopped are deleted a day later.
 
 **Archive.** Old revisions from one run go under
 `<archive>/<YYYYMMDD-HHMMSS>/<original path>`. The default archive is
@@ -414,15 +423,13 @@ crates/core   twinkeep-core: the engine, usable by any front end
   snapshot.rs   the remembered picture of a one-way job's destination
   compare.rs    comparing contents of files that differ only by time
   catalogue.rs  the catalogue of a job's source folder
-  shadow.rs     reading locked files through a shadow copy (no effect on supported systems)
   settings.rs   preferences that apply to every job
-  platform.rs   low priority, wake timers and keep-awake, per operating system
+  platform.rs   low priority, per operating system
   engine.rs     one full run of a job
   runner.rs     real-time watching, schedules, and the real-time failsafes
 crates/cli    twinkeep: the command line front end
 crates/app    twinkeep-desktop: the desktop app (Tauri)
   src/main.rs   commands the window calls, background runner, tray icon
-  src/admin.rs  administrator rights (no effect on supported systems)
   src/autostart.rs  the start-up entry, through the portal in a Flatpak
   ui/           the window's page: plain HTML, CSS and JavaScript, no build step
   tests/ui.js   browser test of the page against a stand-in backend
@@ -452,4 +459,5 @@ Known limits:
 - Only content and modification time are copied, not permissions or other metadata beyond what the OS copy keeps.
 - File names that differ only by case are not reconciled between case-sensitive and case-insensitive file systems.
 - A file that is a folder on the other side is skipped and reported.
+- A name that is not valid UTF-8 text (possible on Linux, mostly from old archives) is skipped and reported, with everything inside it.
 - A real-time run reads through the whole source rather than only the changed paths. A destination snapshot spares it reading through the destination.
