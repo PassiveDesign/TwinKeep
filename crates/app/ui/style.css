@@ -185,7 +185,7 @@ main { min-height: 0; overflow-y: auto; }
 .grid-head, .job { display: grid; grid-template-columns: minmax(200px, 26%) minmax(0, 1fr); }
 .grid-head { border-bottom: 1px solid var(--line); background: var(--pane); }
 .grid-head .cap { padding: 4px 12px; align-self: center; }
-.jobs { max-height: 34vh; overflow-y: auto; }
+.jobs { max-height: 30vh; overflow-y: auto; }
 .job { border-bottom: 1px solid var(--line); cursor: pointer; }
 .job:last-child { border-bottom: 0; }
 .job:hover .label { background: var(--pane); }
@@ -194,11 +194,16 @@ main { min-height: 0; overflow-y: auto; }
 .job:focus-visible { outline-offset: -2px; }
 .label {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; grid-template-areas: "ix name glyph" ". status status";
-  gap: 0 10px; align-items: baseline; padding: 7px 12px; border-right: 1px solid var(--line); min-width: 0;
+  gap: 0 10px; align-items: baseline; padding: 4px 12px; border-right: 1px solid var(--line); min-width: 0;
 }
+/* compact: one line per job */
+.compact .label { grid-template-areas: "ix name glyph"; padding: 3px 12px; }
+.compact .label .status { display: none; }
+.compact .lane { min-height: 26px; }
+.ov-head #compact { margin-left: 4px; }
 .label .ix { grid-area: ix; font: 400 var(--fs-s) var(--mono); color: var(--faint); }
 .label h3 { grid-area: name; font-size: var(--fs); font-weight: 500; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.label .status { grid-area: status; font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.label .status { grid-area: status; font-size: var(--fs-xs); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .label .glyph { grid-area: glyph; font: 500 var(--fs-s) var(--mono); }
 .job.off .label h3, .job.off .label .status { color: var(--faint); }
 .lane-cell { position: relative; min-width: 0; }
@@ -211,7 +216,7 @@ main { min-height: 0; overflow-y: auto; }
 .g-good { color: var(--muted); } .g-busy { color: var(--accent); } .g-bad { color: var(--bad); } .g-warn { color: var(--warn); } .g-off { color: var(--faint); }
 
 /* the lane: one row of time */
-.lane { position: relative; height: 100%; min-height: 42px; overflow: hidden; }
+.lane { position: relative; height: 100%; min-height: 34px; overflow: hidden; }
 .lane.big { height: 34px; min-height: 0; border-radius: var(--r); background: var(--lane); }
 /* on a bright ground an empty lane needs a hairline to read as a strip */
 :root[data-mode="light"] .lane { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--line2) 55%, transparent); }
@@ -264,6 +269,8 @@ main { min-height: 0; overflow-y: auto; }
 .state-rest .status button { margin-left: 8px; }
 .acts { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .acts .end { margin-left: auto; }
+.acts .stop { color: var(--bad); border-color: color-mix(in oklab, var(--bad) 55%, transparent); }
+.dialog-actions .start { margin-right: auto; }
 
 .progress { display: grid; gap: 4px; }
 .progress progress {
@@ -310,6 +317,8 @@ main { min-height: 0; overflow-y: auto; }
 .inspector { grid-area: insp; min-height: 0; overflow-y: auto; }
 .inspector .ph { display: flex; justify-content: space-between; align-items: center; padding: 12px var(--pad) 6px; }
 .inspector .sect { border-top: 1px solid var(--line); }
+.inspector .sect.first { border-top: 0; }
+.flags-none { margin: 0; padding: 2px var(--pad) 14px; font-size: var(--fs-s); }
 .kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 12px; margin: 0; padding: 2px var(--pad) 14px; font-size: var(--fs-s); }
 .kv dt { color: var(--faint); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
@@ -367,9 +376,10 @@ main { min-height: 0; overflow-y: auto; }
 .pref-state p { margin: 0; font-size: var(--fs-s); }
 .pref-state p:empty { display: none; }
 .ways { border: 0; padding: 0; margin: 0; flex-wrap: wrap; }
-.way { display: flex; align-items: center; cursor: pointer; position: relative; }
+.way { display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; position: relative; min-width: 44px; }
 .way input { position: absolute; opacity: 0; pointer-events: none; }
-.way-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.way-name { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.way:has(input:checked) .way-name { color: var(--text); font-weight: 500; }
 .swatch { width: 26px; height: 26px; border-radius: 50%; background: var(--a); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--line2); }
 .way:has(input:checked) .swatch { box-shadow: 0 0 0 2px var(--text); }
 .way:has(input:focus-visible) .swatch { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -382,7 +392,7 @@ main { min-height: 0; overflow-y: auto; }
 }
 footer.status .mode { background: var(--accent); color: var(--accent-ink); padding: 0 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-left: calc(-1 * var(--pad)); align-self: stretch; display: flex; align-items: center; }
 footer.status .mode.paused { background: var(--warn); color: #1d1102; }
-footer.status .keys { display: flex; gap: 12px; color: var(--faint); }
+footer.status .keys { display: flex; gap: 12px; color: var(--faint); margin-left: auto; }
 footer.status .keys b { color: var(--muted); font-weight: 500; }
 footer.status .foot { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
 footer.status code { font-size: inherit; }
@@ -409,6 +419,10 @@ dialog.sheet { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(
 dialog.sheet[open] { animation: slide-in .16s ease-out; }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { dialog.sheet[open] { animation: none; } }
+.sheet-nav { display: flex; gap: 4px; padding: 8px 22px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.sheet-nav a { color: var(--muted); text-decoration: none; font-size: var(--fs-s); padding: 2px 8px; border-radius: 3px; }
+.sheet-nav a:hover { color: var(--text); background: var(--hi); }
+.form-body > h3 { scroll-margin-top: 12px; }
 #editor-form { display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .sheet-head { display: flex; align-items: baseline; gap: 14px; padding: 16px 24px 14px; border-bottom: 1px solid var(--line); }
 .sheet-head h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 20px; }
@@ -484,8 +498,12 @@ dialog.sheet[open] { animation: slide-in .16s ease-out; }
 
 /* --------------------------------------------------------------- narrow */
 @media (max-width: 900px) {
-  #view-jobs { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "ov" "detail" "insp"; overflow-y: auto; }
+  /* Stacked, the page scrolls as a whole, so each part takes the height
+     of what it holds instead of a share of the window. */
+  #view-jobs { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "ov" "detail" "insp"; overflow-y: auto; align-content: start; }
+  .detail, .inspector { min-height: auto; }
   .detail { border-right: 0; }
+  .log-list { min-height: 120px; }
   .logpanel { max-height: 50vh; }
   .inspector { border-top: 1px solid var(--line); overflow: visible; }
   .grid-head, .job { grid-template-columns: 150px minmax(0, 1fr); }
@@ -493,8 +511,8 @@ dialog.sheet[open] { animation: slide-in .16s ease-out; }
   footer.status .keys { display: none; }
 }
 @media (max-width: 700px) {
-  .top { flex-wrap: wrap; height: auto; padding-top: 8px; padding-bottom: 8px; }
-  .bar-actions { margin-left: 0; flex-wrap: wrap; }
+  .top { gap: 10px; }
+  .tabs button { padding: 5px 8px; }
   .cat-pair { grid-template-columns: minmax(0, 1fr); }
   .steps { grid-template-columns: minmax(0, 1fr); }
   .fig { font-size: 30px; }

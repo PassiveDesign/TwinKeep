@@ -15,8 +15,6 @@
     <button role="tab" id="tab-prefs" aria-selected="false" aria-controls="view-prefs">Preferences</button>
   </nav>
   <div class="bar-actions">
-    <button id="import-jobs" class="ghost" title="Add jobs from a file exported earlier">Import</button>
-    <button id="export-jobs" class="ghost" title="Save every job to a file">Export</button>
     <button id="pause" aria-pressed="false" aria-keyshortcuts="P">Pause syncing</button>
     <button id="new-job" class="primary" aria-keyshortcuts="N">New job</button>
   </div>
@@ -38,6 +36,7 @@
         <button type="button" class="chip" data-range="day" aria-pressed="true">24h</button>
         <button type="button" class="chip" data-range="week" aria-pressed="false">7d</button>
       </div>
+      <button type="button" class="chip" id="compact" aria-pressed="false" title="One line per job">Compact</button>
       <div class="key" aria-hidden="true">
         <span><i class="k-done"></i>changed files</span>
         <span><i class="k-quiet"></i>nothing to do</span>
@@ -143,6 +142,15 @@
       <div class="pref-ctl"><input type="checkbox" class="toggle" id="p-low"></div>
     </section>
 
+    <h3 class="cap">Jobs</h3>
+    <section class="pref">
+      <div class="pref-text"><b>Jobs file</b><small>Every job is saved in <code id="config-path"></code></small></div>
+      <div class="pref-ctl">
+        <button type="button" id="import-jobs" title="Add jobs from a file exported earlier">Import</button>
+        <button type="button" id="export-jobs" title="Save every job to a file">Export</button>
+      </div>
+    </section>
+
     <p id="prefs-error" class="form-error" role="alert" hidden></p>
   </form>
 </main>
@@ -152,8 +160,7 @@
   <span id="status-running"></span>
   <span id="status-failing" class="bad-text"></span>
   <span id="status-next"></span>
-  <span class="keys" aria-hidden="true"><span><b>J K</b> move</span><span><b>N</b> new</span><span><b>E</b> edit</span><span><b>R</b> run</span><span><b>P</b> pause</span></span>
-  <span class="foot">Jobs are saved in <code id="config-path"></code></span>
+  <span class="keys" aria-hidden="true"><span><b>J K</b> move</span><span><b>N</b> new</span><span><b>E</b> edit</span><span><b>R</b> run</span><span><b>S</b> stop</span><span><b>P</b> pause</span></span>
 </footer>
 
 <div id="tip" class="tip" role="tooltip" hidden></div>
@@ -161,8 +168,11 @@
 <dialog id="editor" class="sheet" aria-labelledby="editor-title">
   <form id="editor-form" method="dialog" novalidate>
     <div class="sheet-head"><span class="cap" id="editor-kind">New job</span><h2 id="editor-title">New job</h2><span class="muted small-note">Esc to close</span></div>
+    <nav class="sheet-nav" aria-label="Sections">
+      <a href="#sec-basics">Basics</a><a href="#sec-when">When it runs</a><a href="#sec-filters">Filters</a><a href="#sec-copying">Copying</a><a href="#sec-safety">Safety</a>
+    </nav>
     <div class="form-body">
-      <h3 class="cap">Basics</h3>
+      <h3 class="cap" id="sec-basics">Basics</h3>
       <label class="field">
         <span>Name</span>
         <input id="f-name" required maxlength="60" autocomplete="off" spellcheck="false">
@@ -183,7 +193,7 @@
           <input id="f-destination" class="mono" required autocomplete="off" spellcheck="false">
           <button type="button" class="browse" data-for="f-destination">Browse</button>
         </div>
-        <small>A local folder, or a network share such as \\server\share\folder</small>
+        <small>A local folder, or a network share mounted on this computer, such as /mnt/nas/backups or /Volumes/Backups</small>
       </div>
 
       <fieldset class="field choices">
@@ -194,7 +204,7 @@
           <span><b>Two-way sync</b><small>Changes on either side are carried to the other.</small></span></label>
       </fieldset>
 
-      <h3 class="cap">When it runs</h3>
+      <h3 class="cap" id="sec-when">When it runs</h3>
       <div class="field">
         <label for="f-trigger" class="visually-hidden">When to run</label>
         <select id="f-trigger">
@@ -227,7 +237,20 @@
         <div id="schedule" class="schedule" aria-live="polite"></div>
       </div>
 
-      <h3 class="cap">Copying</h3>
+      <h3 class="cap" id="sec-filters">Filters</h3>
+      <label class="field">
+        <span>Exclude</span>
+        <textarea id="f-exclude" class="mono" rows="3" placeholder="*.tmp&#10;node_modules" spellcheck="false"></textarea>
+        <small>One pattern per line. Matching files and folders are not synced.</small>
+      </label>
+
+      <label class="field">
+        <span>Include only</span>
+        <textarea id="f-include" class="mono" rows="2" placeholder="*.pdf&#10;Invoices/**" spellcheck="false"></textarea>
+        <small>One pattern per line. When set, only matching files are synced. Leave empty to sync everything.</small>
+      </label>
+
+      <h3 class="cap" id="sec-copying">Copying</h3>
       <fieldset class="field choices">
         <legend>Copy method</legend>
         <label><input type="radio" name="copy" value="whole-file" checked>
@@ -265,7 +288,7 @@
       </div>
 
 
-      <h3 class="cap">Safety</h3>
+      <h3 class="cap" id="sec-safety">Safety</h3>
       <div class="field opt">
         <label class="check"><input type="checkbox" id="f-archive">
           <span><b>Keep old versions</b><small>Files that are overwritten or deleted are moved to an archive first.</small></span></label>
@@ -293,21 +316,10 @@
       </div>
 
 
-      <h3 class="cap">Filters</h3>
-      <label class="field">
-        <span>Exclude</span>
-        <textarea id="f-exclude" class="mono" rows="3" placeholder="*.tmp&#10;node_modules" spellcheck="false"></textarea>
-        <small>One pattern per line. Matching files and folders are not synced.</small>
-      </label>
-
-      <label class="field">
-        <span>Include only</span>
-        <textarea id="f-include" class="mono" rows="2" placeholder="*.pdf&#10;Invoices/**" spellcheck="false"></textarea>
-        <small>One pattern per line. When set, only matching files are synced. Leave empty to sync everything.</small>
-      </label>
     </div>
     <p id="editor-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-actions">
+      <button type="button" class="danger-quiet start" id="editor-delete" hidden>Delete job</button>
       <button type="button" class="ghost" data-close>Cancel</button>
       <button type="submit" class="primary" id="editor-save">Save job</button>
     </div>

@@ -168,8 +168,7 @@ function nextUp(job) {
 function standing({ job, running, last, retry }) {
   if (running) return "busy";
   if (!job.enabled) return "off";
-  if (retry) return "warn";
-  if (last && !last.ok) return "bad";
+  if (retry || (last && !last.ok)) return "bad";
   if (last) return "good";
   return "new";
 }
@@ -183,7 +182,7 @@ function statusLine({ job, running, last, retry }, full = false) {
     // fault cannot make it run in a loop.
     return h(
       "div",
-      { class: "status warn" },
+      { class: "status bad" },
       `Failed ${retry.failures} time${retry.failures === 1 ? "" : "s"} in a row. ` +
         `Waiting before the next try, at ${retry.at}.`,
     );
@@ -256,6 +255,10 @@ function render() {
   }
   selectedIndex = Math.max(0, names.indexOf(selected));
 
+  for (const name of stopping) {
+    if (!snapshot.jobs.some((view) => view.job.name === name && view.running)) stopping.delete(name);
+  }
+
   const none = snapshot.jobs.length === 0;
   $("view-jobs").classList.toggle("none", none);
   for (const id of ["log", "inspector", "job-detail"]) $(id).hidden = none;
@@ -277,7 +280,6 @@ function glyphFor(view) {
       return view.progress && view.progress.phase !== "scanning" ? `${view.progress.percent}%` : "●";
     case "off":
       return "off";
-    case "warn":
     case "bad":
       return "✕";
     case "good":
@@ -354,8 +356,6 @@ function renderDetail() {
   if (!view) return box.replaceChildren();
   const { job, running, last, retry } = view;
   const twoWay = job.mode === "two-way";
-  const state = standing(view);
-  const words = { busy: "● Running", off: "○ Turned off", warn: "✕ Failing", bad: "✕ Needs attention", good: "✓ Up to date", new: "– Not run yet" };
 
   let figure;
   if (running) {
@@ -364,7 +364,7 @@ function renderDetail() {
     figure.dataset.job = job.name;
     figure.classList.add("hero-pct");
   } else if (retry) {
-    figure = h("div", { class: "fig warn" }, `${retry.failures}×`, h("small", {}, "failed"));
+    figure = h("div", { class: "fig bad" }, `${retry.failures}×`, h("small", {}, "failed"));
   } else if (last && !last.ok && job.enabled) {
     figure = h("div", { class: "fig bad" }, "!");
   } else if (!job.enabled) {
@@ -387,7 +387,6 @@ function renderDetail() {
     h(
       "div",
       { class: "crumb" },
-      h("span", { class: `state-word g-${state}` }, words[state]),
       h("span", {}, twoWay ? "Two-way sync" : "One-way backup"),
       h("span", {}, describeTrigger(job.trigger)),
       h("span", {}, job.copy === "delta" ? "Delta copies" : "Whole-file copies"),
@@ -418,26 +417,28 @@ function renderDetail() {
     h(
       "div",
       { class: "acts" },
-      keyed("Run now", "R", { disabled: running, onclick: () => act("run_now", { name: job.name, force: false }) }),
+      running
+        ? keyed(stopping.has(job.name) ? "Stopping…" : "Stop", "S", {
+            class: "stop",
+            disabled: stopping.has(job.name),
+            title: "Stops after the file it is on. The rest is left for the next run.",
+            onclick: () => stopJob(job.name),
+          })
+        : keyed("Run now", "R", { onclick: () => act("run_now", { name: job.name, force: false }) }),
       keyed("Preview", "V", { onclick: () => openPreview(job) }),
       keyed("Catalogue", "C", { onclick: () => openCatalogue(job) }),
       keyed("Edit", "E", { onclick: () => openEditor(job) }),
-      h(
-        "button",
-        {
-          class: "danger-quiet end",
-          onclick: () =>
-            confirmThen(
-              `Delete "${job.name}"?`,
-              "The job is removed. Files in both folders, and any old versions, are left alone.",
-              "Delete job",
-              () => act("delete_job", { name: job.name }),
-            ),
-        },
-        "Delete",
-      ),
     ),
   );
+}
+
+/** Jobs asked to stop that have not finished yet. */
+const stopping = new Set();
+
+async function stopJob(name) {
+  stopping.add(name);
+  renderDetail();
+  await act("stop_job", { name });
 }
 
 function fact(title, id, lines) {
@@ -478,7 +479,7 @@ function folderFact(job, folder) {
   return section;
 }
 
-/** The job's settings as a checklist: what is on, and what could be. */
+/** The options that are on for the job. */
 function optionList(job) {
   const twoWay = job.mode === "two-way";
   const items = [
@@ -492,7 +493,9 @@ function optionList(job) {
     items.push([Boolean(job.snapshot?.enabled), job.snapshot?.enabled ? `Destination snapshot, full check every ${job.snapshot.full_scan_hours} hours` : "Destination snapshot"]);
   }
   items.push([job.bandwidth_limit_kbps != null, job.bandwidth_limit_kbps != null ? `At most ${formatRate(job.bandwidth_limit_kbps)}` : "Bandwidth limit"]);
-  return h("ul", { class: "flags" }, ...items.map(([on, text]) => h("li", { class: on ? "on" : "" }, text)));
+  const on = items.filter(([isOn]) => isOn);
+  if (!on.length) return h("p", { class: "flags-none muted" }, "No extra options");
+  return h("ul", { class: "flags" }, ...on.map(([, text]) => h("li", { class: "on" }, text)));
 }
 
 function renderInspector() {
@@ -500,19 +503,18 @@ function renderInspector() {
   const box = $("inspector");
   if (!view) return box.replaceChildren();
   const { job, last, folder } = view;
-  const rows = [
-    ["Direction", job.mode === "two-way" ? "Two-way sync" : "One-way backup"],
-    ["Runs", describeTrigger(job.trigger)],
-    ["Copies", job.copy === "delta" ? "Delta" : "Whole file"],
-  ];
+  // Direction, trigger and copy method are in the line above the job's
+  // name, so only what is not shown there is listed here.
+  const rows = [];
   if (job.include?.length) rows.push(["Only", job.include.join(", ")]);
   if (job.exclude?.length) rows.push(["Leaves out", job.exclude.join(", ")]);
   if (job.archive.enabled && job.archive.path) rows.push(["Archive", job.archive.path]);
   box.replaceChildren(
-    h("div", { class: "ph" }, h("span", { class: "cap" }, "Job"), h("span", { class: "muted small-note" }, "E to edit")),
-    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Only" || k === "Leaves out" || k === "Archive" ? "mono" : "" }, v)])),
-    h("div", { class: "sect" }, h("div", { class: "ph" }, h("span", { class: "cap" }, "Options")), optionList(job)),
-    h("div", { class: "sect" }, h("div", { class: "ph" }, h("span", { class: "cap" }, "Figures")), h("div", { class: "facts" }, lastRunFact(last), folderFact(job, folder))),
+    h("div", { class: "sect first" }, h("div", { class: "ph" }, h("span", { class: "cap" }, "Figures")), h("div", { class: "facts" }, lastRunFact(last), folderFact(job, folder))),
+    h("div", { class: "sect" }, h("div", { class: "ph" }, h("span", { class: "cap" }, "Options"), h("span", { class: "muted small-note" }, "E to edit")), optionList(job)),
+    ...(rows.length
+      ? [h("div", { class: "sect" }, h("div", { class: "ph" }, h("span", { class: "cap" }, "Filters")), h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])))]
+      : []),
   );
 }
 
@@ -523,7 +525,7 @@ function renderStatusBar() {
   const running = snapshot.jobs.filter((v) => v.running).length;
   const max = snapshot.settings?.max_parallel_jobs;
   $("status-running").textContent = running ? `${running} running${max ? ` · up to ${max} at once` : ""}` : "";
-  const failing = snapshot.jobs.filter((v) => ["warn", "bad"].includes(standing(v))).length;
+  const failing = snapshot.jobs.filter((v) => standing(v) === "bad").length;
   $("status-failing").textContent = failing ? `${failing} need${failing === 1 ? "s" : ""} attention` : "";
   let soonest = null;
   for (const view of snapshot.jobs) {
@@ -657,10 +659,14 @@ function gridTimes(w) {
 
 const pct = (t, w) => ((t - w.a) / (w.b - w.a)) * 100;
 
-function drawAxis(el, w, times) {
+function drawAxis(el, w, times, laidOut = el.clientWidth) {
+  // Labels are centred on their time. One too near an end would be cut off,
+  // and one too near "now" would run into it. Distances are in pixels.
+  const width = laidOut || 600;
+  const px = (t) => (pct(t, w) / 100) * width;
   el.replaceChildren(
     ...times
-      .filter(([t]) => Math.abs(pct(t, w) - pct(w.now, w)) > 4)
+      .filter(([t]) => Math.abs(px(t) - px(w.now)) > 40 && px(t) > 20 && px(t) < width - 20)
       .map(([t, text]) => h("span", { style: `left:${pct(t, w)}%` }, text)),
     h("span", { class: "now-label", style: `left:${pct(w.now, w)}%` }, "now"),
   );
@@ -818,7 +824,7 @@ function renderActivity() {
   }
   lane.append(h("i", { class: "now", style: `left:${pct(w.now, w)}%` }));
   const axis = h("div", { class: "axis" });
-  drawAxis(axis, w, gridTimes(w));
+  drawAxis(axis, w, gridTimes(w), $("act-lane").clientWidth);
   $("act-lane").replaceChildren(lane, axis);
   const failed = shown.filter((e) => !e.ok).length;
   $("act-sum").textContent = shown.length
@@ -1078,8 +1084,8 @@ function drawCatalogue(view) {
   const problemList = (count, [one, many], examples) =>
     count > 0 && h("div", { class: "cat-problem" }, h("b", {}, `${count.toLocaleString()} ${count === 1 ? one : many}`), h("ul", { class: "details" }, ...examples.map((e) => h("li", {}, e))));
   const lists = [
-    problemList(p.long_paths, ["path too long for Windows at the destination", "paths too long for Windows at the destination"], p.long_path_examples),
-    problemList(p.bad_names, ["name Windows does not allow", "names Windows does not allow"], p.bad_name_examples),
+    problemList(p.long_paths, ["path too long for some drives and shares", "paths too long for some drives and shares"], p.long_path_examples),
+    problemList(p.bad_names, ["name some drives and shares do not allow", "names some drives and shares do not allow"], p.bad_name_examples),
     problemList(p.case_clashes, ["set of names that differ only by upper and lower case", "sets of names that differ only by upper and lower case"], p.case_clash_examples),
   ].filter(Boolean);
   $("cat-problems").replaceChildren(...(lists.length ? lists : [h("p", { class: "muted" }, "None found.")]));
@@ -1275,7 +1281,10 @@ function openEditor(job) {
   $("editor-kind").textContent = job ? "Edit job" : "New job";
   $("editor-title").textContent = job ? job.name : "New job";
   $("editor-error").hidden = true;
+  $("editor-delete").hidden = !job;
+  $("schedule").replaceChildren(); // the last job's schedule is not shown while this one is worked out
   $("editor-form").reset();
+  $("editor-form").querySelector(".form-body").scrollTop = 0;
 
   if (job) {
     $("f-name").value = job.name;
@@ -1512,7 +1521,7 @@ async function drawSchedule() {
         ? `Runs ${plural(due.length, "time")} in the next 24 hours.`
         : "Does not come round in the next 24 hours.";
   const axis = h("div", { class: "axis" });
-  drawAxis(axis, w, grid);
+  drawAxis(axis, w, grid, box.clientWidth);
   box.replaceChildren(
     h(
       "div",
@@ -1547,6 +1556,40 @@ $("banner-error").addEventListener("click", () => {
   if (!snapshot.load_error) $("banner-error").hidden = true;
 });
 
+$("editor-delete").addEventListener("click", () => {
+  const job = editing;
+  if (!job) return;
+  confirmThen(
+    `Delete "${job.name}"?`,
+    "The job is removed. Files in both folders, and any old versions, are left alone.",
+    "Delete job",
+    async () => {
+      $("editor").close();
+      await act("delete_job", { name: job.name });
+    },
+  );
+});
+
+// The editor's section links scroll its body, not the page.
+for (const link of document.querySelectorAll(".sheet-nav a")) {
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    document.getElementById(link.getAttribute("href").slice(1))?.scrollIntoView({ block: "start", behavior: "smooth" });
+  });
+}
+
+// Compact rows: one line per job, for long lists. Remembered between starts.
+function applyCompact(on) {
+  document.querySelector("#view-jobs .overview").classList.toggle("compact", on);
+  $("compact").setAttribute("aria-pressed", String(on));
+}
+$("compact").addEventListener("click", () => {
+  const on = $("compact").getAttribute("aria-pressed") !== "true";
+  try { localStorage.setItem("compact", on ? "1" : ""); } catch {}
+  applyCompact(on);
+});
+try { applyCompact(localStorage.getItem("compact") === "1"); } catch {}
+
 // Keys for the things done most. Never while typing, or with a dialog open.
 document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
@@ -1566,6 +1609,7 @@ document.addEventListener("keydown", (event) => {
     v: onJobs && view && (() => openPreview(view.job)),
     c: onJobs && view && (() => openCatalogue(view.job)),
     r: onJobs && view && !view.running && (() => act("run_now", { name: view.job.name, force: false })),
+    s: onJobs && view && view.running && !stopping.has(view.job.name) && (() => stopJob(view.job.name)),
   }[key];
   if (!run) return;
   event.preventDefault();

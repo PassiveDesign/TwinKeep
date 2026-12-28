@@ -152,6 +152,9 @@ pub struct Report {
     /// directly in the job's folder are under "". Only folders where
     /// something changed or failed are listed.
     pub folders: BTreeMap<String, FolderTally>,
+    /// The run was stopped on request before it finished. What it did up to
+    /// then is counted above; the rest is left for the next run.
+    pub stopped: bool,
 }
 
 /// What one run did inside one subfolder.
@@ -239,6 +242,9 @@ impl Report {
         if !self.errors.is_empty() {
             text.push_str(&format!("; {} failed", self.errors.len()));
         }
+        if self.stopped {
+            text.push_str("; stopped before the end");
+        }
         text
     }
 }
@@ -280,6 +286,10 @@ fn run_plan(
     tracker: &mut Tracker,
 ) {
     for (index, action) in plan.actions.iter().enumerate() {
+        if crate::engine::stop_requested(&job.name) {
+            report.stopped = true;
+            break;
+        }
         let (Action::CreateDir { path, .. }
         | Action::Copy { path, .. }
         | Action::Delete { path, .. }) = action;
