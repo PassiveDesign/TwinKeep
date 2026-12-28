@@ -82,6 +82,26 @@ fn is_temp_name(name: &str) -> bool {
 /// are deleted.
 const STALE_TEMP: Duration = Duration::from_secs(24 * 3600);
 
+/// Whether nothing about a file, its contents or its details, has changed
+/// for `age`. Judged by its status-change time: a copy gives its temporary
+/// file the source's modified time, and on some systems that moves its
+/// creation time back too. Where there is no such time, the answer is no.
+fn untouched_for(meta: &Metadata, age: Duration) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        now - meta.ctime() > age.as_secs() as i64
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (meta, age);
+        false
+    }
+}
+
 /// What a scan passed over that a run should know about.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Passed {
@@ -179,15 +199,10 @@ pub fn scan_noting(root: &Path, filter: &Filter) -> Result<(Tree, Passed)> {
                 return false;
             };
             if e.file_type().is_file() && is_temp_name(name) {
-                // By when it was made: a copy gives its temporary file the
-                // source's modified time. Where the system does not keep
-                // that, the file is left alone.
                 let old = e
                     .metadata()
                     .ok()
-                    .and_then(|m| m.created().ok())
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > STALE_TEMP);
+                    .is_some_and(|m| untouched_for(&m, STALE_TEMP));
                 if old {
                     passed.stale_temps.push(e.path().to_path_buf());
                 }
