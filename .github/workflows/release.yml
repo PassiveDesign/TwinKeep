@@ -1,5 +1,6 @@
 # Builds the Linux packages when a version tag (e.g. v0.1.0) is pushed, and
-# attaches them to a draft GitHub Release.
+# publishes them as a GitHub Release, which the owner's desktop installs by
+# itself.
 name: Release
 
 on:
@@ -33,11 +34,11 @@ jobs:
         run: |
           cargo build --release --locked -p twinkeep
           tar -czf "twinkeep-cli-${GITHUB_REF_NAME}-x86_64-linux.tar.gz" -C target/release twinkeep
-      - name: Create the draft release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --draft --title "TwinKeep ${GITHUB_REF_NAME}" --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --title "TwinKeep ${GITHUB_REF_NAME}" --generate-notes \
             target/release/bundle/appimage/*.AppImage \
             target/release/bundle/deb/*.deb \
             target/release/bundle/rpm/*.rpm \
