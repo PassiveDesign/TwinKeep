@@ -554,8 +554,8 @@ fn conflict_name(file: &Path, stamp: &str) -> PathBuf {
     file.with_file_name(name)
 }
 
-/// Has `fill` write a temporary file beside `dst`, gives it `mtime`,
-/// flushes it to disk and has `check` look at it. Returns the temporary
+/// Has `fill` write a temporary file beside `dst`, flushes it to disk,
+/// gives it `mtime` and has `check` look at it. Returns the temporary
 /// file, ready to be renamed into place, and what `fill` returned. Nothing
 /// is left behind when any step fails.
 fn build_temp(
@@ -566,9 +566,12 @@ fn build_temp(
 ) -> io::Result<(PathBuf, u64)> {
     let tmp = reserve_temp(dst)?;
     let result = fill(&tmp).and_then(|bytes| {
-        filetime::set_file_mtime(&tmp, mtime)?;
         // So a power cut never leaves an empty file under the real name.
         OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
+        // After the flush, not before: on an SMB share, opening the file for
+        // writing and flushing it resets its time to now, and every later
+        // run would take the file as changed and copy it again.
+        filetime::set_file_mtime(&tmp, mtime)?;
         check(&tmp)?;
         Ok(bytes)
     });
