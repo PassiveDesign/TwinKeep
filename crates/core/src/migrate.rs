@@ -167,7 +167,7 @@ pub fn migrate_storage(legacy_root: &Path, new_root: &Path) -> Result<StorageMov
     Ok(moved)
 }
 
-/// Start-up entry move (Linux .desktop / macOS LaunchAgent plist). `None` =
+/// Start-up entry move (a Linux `.desktop` file). `None` =
 /// nothing to do.
 pub fn migrate_autostart(open_at_startup: bool, in_sandbox: bool) -> Option<MigrationReport> {
     // A Flatpak sandbox does not own the desktop's start-up folder, so
@@ -179,11 +179,7 @@ pub fn migrate_autostart(open_at_startup: bool, in_sandbox: bool) -> Option<Migr
     {
         linux::migrate(open_at_startup)
     }
-    #[cfg(target_os = "macos")]
-    {
-        macos::migrate(open_at_startup)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = open_at_startup;
         None
@@ -256,104 +252,6 @@ mod linux {
             if !written.contains("Name=TwinKeep") || !written.contains(&exe.display().to_string()) {
                 warnings.push(format!(
                     "the start-up entry at {} did not read back, so the old one was left alone",
-                    new.display()
-                ));
-                return Some(MigrationReport { summary, warnings });
-            }
-            summary = "moved the start-up entry to the new name".to_string();
-        } else {
-            summary = "removed the start-up entry left by the earlier name".to_string();
-        }
-        if let Err(error) = fs::remove_file(&old) {
-            warnings.push(format!(
-                "could not remove the old start-up entry at {}: {error}",
-                old.display()
-            ));
-            summary = String::new();
-        }
-        Some(MigrationReport { summary, warnings })
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod macos {
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
-    use super::{MigrationReport, LEGACY_APP_NAME};
-
-    /// Mirrors the LaunchAgents folder the autostart plugin writes to.
-    fn entry_path(app_name: &str) -> Option<PathBuf> {
-        let home = directories::BaseDirs::new()?;
-        Some(
-            home.home_dir()
-                .join("Library")
-                .join("LaunchAgents")
-                .join(format!("{app_name}.plist")),
-        )
-    }
-
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    }
-
-    /// Writes the launch agent in the shape the plugin writes, then checks it
-    /// reads back before the caller removes the old one.
-    fn write_plist(path: &Path, exe: &Path) -> std::io::Result<()> {
-        let program = exe.display().to_string();
-        let body = format!(
-            concat!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" ",
-                "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
-                "<plist version=\"1.0\">\n",
-                "<dict>\n",
-                "  <key>Label</key>\n",
-                "  <string>{}</string>\n",
-                "  <key>ProgramArguments</key>\n",
-                "  <array>\n",
-                "    <string>{}</string>\n",
-                "    <string>--minimized</string>\n",
-                "  </array>\n",
-                "  <key>RunAtLoad</key>\n",
-                "  <true/>\n",
-                "</dict>\n",
-                "</plist>\n"
-            ),
-            escape("TwinKeep"),
-            escape(&program)
-        );
-        fs::write(path, body)?;
-        let written = fs::read_to_string(path)?;
-        if !written.contains("<string>TwinKeep</string>") || !written.contains(&program) {
-            return Err(std::io::Error::other(
-                "the new start-up entry did not read back",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn migrate(open_at_startup: bool) -> Option<MigrationReport> {
-        let old = entry_path(LEGACY_APP_NAME)?;
-        if !old.exists() {
-            return None;
-        }
-        let mut warnings = Vec::new();
-        let mut summary = String::new();
-        if open_at_startup {
-            let new = entry_path("TwinKeep")?;
-            let exe = match std::env::current_exe() {
-                Ok(exe) => exe,
-                Err(error) => {
-                    warnings.push(format!("could not find the program's own path: {error}"));
-                    return Some(MigrationReport { summary, warnings });
-                }
-            };
-            if let Err(error) = write_plist(&new, &exe) {
-                warnings.push(format!(
-                    "could not write the start-up entry at {}: {error}",
                     new.display()
                 ));
                 return Some(MigrationReport { summary, warnings });
