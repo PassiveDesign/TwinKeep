@@ -203,8 +203,7 @@ How the Flatpak differs from a plain build:
 ## Config file
 
 Jobs live in a TOML file in the per-user config folder
-(`~/.config/twinkeep/config.toml` on Linux,
-`~/Library/Application Support/TwinKeep/config.toml` on macOS).
+(`~/.config/twinkeep/config.toml`).
 Pass `--config <file>` or set `TWINKEEP_CONFIG` to use another. The CLI
 writes it, and it can be edited by hand:
 
@@ -398,8 +397,8 @@ The app and the command line tool never run the same job at once; the second
 waits. They coordinate through `state/<job>.lock`, which is empty and can
 stay.
 
-**Low priority.** On Linux the niceness of the thread doing a run is raised and
-its disk I/O put in the lowest best-effort class. It is not available on macOS.
+**Low priority.** The niceness of the thread doing a run is raised and
+its disk I/O put in the lowest best-effort class.
 
 **Safety checks.** A run refuses to start if the source or destination cannot
 be reached. It also refuses if a side that had files is now empty and deletes
